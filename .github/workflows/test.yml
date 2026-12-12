@@ -10,11 +10,16 @@ permissions:
 
 jobs:
   test:
+    # Runs on Node 24, the oldest that engines allows, and on Node 26.
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [ 24, 26 ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
       - run: npm install
       - run: npm test
