@@ -2,10 +2,10 @@
 // narrower gates: deleting mail by id, and permanently emptying Deleted Items.
 import { z } from 'zod';
 import { InvalidRequestError } from '@dawnlit/outlook-bridge';
-import { json, toolHandler } from '../results';
+import { json } from '../results';
 import type { ToolContext } from './context';
 
-export function registerCleanupTools({server, bridge, add}: ToolContext): void {
+export function registerCleanupTools({server, add, handler}: ToolContext): void {
     add('delete_outlook_emails', 'write', () => server.registerTool('delete_outlook_emails', {
         title: 'Delete Outlook emails',
         description:
@@ -23,7 +23,7 @@ export function registerCleanupTools({server, bridge, add}: ToolContext): void {
             older_than_days: z.number().int().min(0).max(36500).describe("'purge_deleted_items' only: keep items newer than this many days (default 0 = purge everything).").default(0),
         }),
         annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
-    }, toolHandler(async ({action, email_account, entry_ids, dry_run, allow_protected, older_than_days}) => {
+    }, handler(async ({action, email_account, entry_ids, dry_run, allow_protected, older_than_days}, bridge) => {
         if (action === 'purge_deleted_items') {
             const result = await bridge.purgeDeletedItems(email_account, {
                 olderThanDays: older_than_days,

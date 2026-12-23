@@ -3,7 +3,7 @@
 // filing mail into folders.
 import { z } from 'zod';
 import { type InboxSearchMatch, InvalidRequestError, splitQuotedOriginal } from '@dawnlit/outlook-bridge';
-import { json, toolHandler } from '../results';
+import { json } from '../results';
 import type { ToolContext } from './context';
 import { ENTRY_ID, STORE_ID } from './params';
 
@@ -39,7 +39,7 @@ function searchRow(match: InboxSearchMatch, maxBodyChars: number | null) {
     return {...row, body: match.body.slice(0, maxBodyChars), bodyTruncated: match.body.length > maxBodyChars};
 }
 
-export function registerInboxTools({server, bridge, add}: ToolContext): void {
+export function registerInboxTools({server, add, handler}: ToolContext): void {
     add('get_outlook_accounts', 'read', () => server.registerTool('get_outlook_accounts', {
         title: 'List Outlook accounts',
         description:
@@ -47,7 +47,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             'Every other Outlook tool takes one of these as `email_account`, and works the same on both unless it says otherwise.',
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async () => json(await bridge.getOutlookAccounts()))));
+    }, handler(async (_args, bridge) => json(await bridge.getOutlookAccounts()))));
 
     add('list_outlook_inbox', 'read', () => server.registerTool('list_outlook_inbox', {
         title: 'List Outlook mail',
@@ -66,7 +66,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             preview_chars: z.number().int().min(0).max(5000).describe('Characters of plain-text body preview per email (default 600; 0 skips bodies for a faster listing)').default(600),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({email_account, days_back, limit, folder, preview_chars}) => json(
+    }, handler(async ({email_account, days_back, limit, folder, preview_chars}, bridge) => json(
         await bridge.readInboxEmails(email_account, {
             daysBack: days_back,
             limit,
@@ -87,7 +87,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             include_quoted: z.boolean().describe('Also return the quoted thread below the reply (default false). `quotedLength` reports its size either way.').default(false),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({entry_id, store_id, max_chars, include_quoted}) => json(
+    }, handler(async ({entry_id, store_id, max_chars, include_quoted}, bridge) => json(
         await bridge.readEmailBody({entryId: entry_id, storeId: store_id}, {
             maxChars: max_chars,
             includeQuoted: include_quoted
@@ -114,7 +114,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             limit: z.number().int().min(1).max(500).describe('Maximum matches returned, newest first (default 50).').default(50),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async (args) => {
+    }, handler(async (args, bridge) => {
         const matches = await bridge.searchInboxByFilter(args.email_account, {
             daysBack: args.days_back,
             subjectLike: args.subject,
@@ -145,7 +145,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             include_quoted: z.boolean().describe('Also return the quoted thread below the new text (default false). `quotedLength` reports its size either way.').default(false),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({max_chars, include_quoted}) => {
+    }, handler(async ({max_chars, include_quoted}, bridge) => {
         const email = await bridge.readSelectedEmail();
         const {body, quoted, separator} = splitQuotedOriginal(email.body);
         return json({
@@ -177,7 +177,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             max_depth: z.number().int().min(1).max(10).describe('How many levels to list from where it starts (default 2)').default(2),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({email_account, from, max_depth}) => json(
+    }, handler(async ({email_account, from, max_depth}, bridge) => json(
         await bridge.listInboxFolders(email_account, {from, maxDepth: max_depth}),
     ))));
 
@@ -195,7 +195,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             create_if_missing: z.boolean().describe("Create the destination when absent — the whole missing chain, so a nested path is one call (default false). Ask the user first: a mistyped path becomes a real folder instead of an error.").default(false),
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
-    }, toolHandler(async ({email_account, entry_ids, folder_name, create_if_missing}) => json(
+    }, handler(async ({email_account, entry_ids, folder_name, create_if_missing}, bridge) => json(
         await bridge.moveOutlookEmails(email_account, entry_ids, folder_name, {createIfMissing: create_if_missing}),
     ))));
 }

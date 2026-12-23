@@ -2,10 +2,10 @@
 // drafts, and sending everything at once.
 import { z } from 'zod';
 import { InvalidRequestError } from '@dawnlit/outlook-bridge';
-import { json, toolHandler } from '../results';
+import { json } from '../results';
 import type { ToolContext } from './context';
 
-export function registerDraftTools({server, bridge, readOnly, add}: ToolContext): void {
+export function registerDraftTools({server, readOnly, add, handler}: ToolContext): void {
     const actions = readOnly ? (['list'] as const) : (['list', 'delete', 'send'] as const);
     add('outlook_drafts', 'read', () => server.registerTool('outlook_drafts', {
         title: 'Outlook drafts',
@@ -30,7 +30,7 @@ export function registerDraftTools({server, bridge, readOnly, add}: ToolContext)
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
             : {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
-    }, toolHandler(async ({action, email_account, entry_ids, limit, preview_chars}) => {
+    }, handler(async ({action, email_account, entry_ids, limit, preview_chars}, bridge) => {
         if (action === 'list') {
             return json(await bridge.listOutlookDrafts(email_account, {limit, previewChars: preview_chars}));
         }
@@ -56,5 +56,5 @@ export function registerDraftTools({server, bridge, readOnly, add}: ToolContext)
             email_account: z.string().describe('Outlook email account address whose drafts to send'),
         }),
         annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
-    }, toolHandler(async ({email_account}) => json(await bridge.sendAllDrafts(email_account)))));
+    }, handler(async ({email_account}, bridge) => json(await bridge.sendAllDrafts(email_account)))));
 }

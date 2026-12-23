@@ -1,11 +1,11 @@
 // The tools as a host sees them: which get registered, what each declares, and
 // what each hands the bridge. Runs without Outlook — the server is a recorder
-// and the bridge a fake.
+// and the bridge a fake, or Gmail's with a stand-in for Google.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {registerOutlookTools, OUTLOOK_TOOL_NAMES} = require('../dist/index.js');
-const {NotFoundError, AccountNotFoundError} = require('@dawnlit/outlook-bridge');
+const {NotFoundError, AccountNotFoundError, createGmailBridge} = require('@dawnlit/outlook-bridge');
 const {writeTemp} = require('./support');
 
 /** Records registerTool calls the way McpServer receives them. */
@@ -21,12 +21,13 @@ function recordingServer() {
     };
 }
 
-/** A bridge whose every method records its arguments and answers `answers[name]`. */
+/** A bridge whose every operation records its arguments and answers `answers[name]`. It has no settings to change. */
 function fakeBridge(answers = {}) {
     const calls = [];
     return new Proxy({calls}, {
         get(target, name) {
             if (name === 'calls') return calls;
+            if (name === 'withOptions') return undefined;
             return async (...args) => {
                 calls.push({name, args});
                 const answer = answers[name];
@@ -36,11 +37,11 @@ function fakeBridge(answers = {}) {
     });
 }
 
-/** Parse arguments through a tool's own schema (applying its defaults) and run it. */
-async function call(server, name, args = {}) {
+/** Parse arguments through a tool's own schema (applying its defaults) and run it, until `signal` cancels it. */
+async function call(server, name, args = {}, signal = new AbortController().signal) {
     const tool = server.tools.get(name);
     assert.ok(tool, `${name} is registered`);
-    return tool.handler(tool.config.inputSchema.parse(args));
+    return tool.handler(tool.config.inputSchema.parse(args), {mcpReq: {signal}});
 }
 
 const READ_ONLY_TOOLS = [
@@ -346,6 +347,53 @@ test('read_outlook_attachment reports a missing attachment by code', async () =>
     const result = await call(server, 'read_outlook_attachment', {entry_id: 'E1', file_name: 'x.pdf'});
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /^\[NOT_FOUND\] Attachment/);
+});
+
+test('a cancelled batch stops where it is: the drafts after it are not sent', async t => {
+    const cancel = new AbortController();
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (url, {body}) => {
+        if (new URL(url).pathname.endsWith('/drafts/send')) {
+            sent.push(JSON.parse(body).id);
+            if (sent.length === 2) cancel.abort();
+            return Response.json({id: 'M1'});
+        }
+        return Response.json({drafts: ['D1', 'D2', 'D3', 'D4'].map(id => ({id, message: {id: `M-${id}`}}))});
+    });
+    const server = recordingServer();
+    registerOutlookTools(server, {
+        bridge: createGmailBridge({
+            accounts: () => ['a@b.com'],
+            accessToken: () => 'token'
+        })
+    });
+    const result = await call(server, 'outlook_drafts', {
+        action: 'send', email_account: 'a@b.com', entry_ids: ['D1', 'D2', 'D3', 'D4'],
+    }, cancel.signal);
+    assert.deepEqual(sent, ['D1', 'D2']);
+    assert.match(result.content[0].text, /^\[ABORTED\] /);
+});
+
+test('a call is stopped by its client or by the signal its host gave the bridge, whichever comes first', async () => {
+    const host = new AbortController();
+    const signals = [];
+    const server = recordingServer();
+    registerOutlookTools(server, {
+        bridge: {
+            options: {signal: host.signal},
+            withOptions: ({signal}) => {
+                signals.push(signal);
+                return {getOutlookAccounts: async () => ['a@b.com']};
+            },
+        },
+    });
+    const client = new AbortController();
+    await call(server, 'get_outlook_accounts', {}, client.signal);
+    await call(server, 'get_outlook_accounts');
+    client.abort();
+    assert.deepEqual(signals.map(signal => signal.aborted), [true, false], 'one call\'s cancel leaves the others be');
+    host.abort();
+    assert.deepEqual(signals.map(signal => signal.aborted), [true, true]);
 });
 
 test('list_outlook_inbox_folders lists under the Inbox, or the whole mailbox when asked', async () => {

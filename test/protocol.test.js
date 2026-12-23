@@ -24,12 +24,13 @@ async function connect(options) {
     };
     await server.connect(serverSide);
     await client.start();
-    let nextId = 1;
+    let lastId = 0;
     const request = (method, params) => new Promise(resolve => {
-        const id = nextId++;
-        pending.set(id, resolve);
-        client.send({jsonrpc: '2.0', id, method, params});
+        pending.set(++lastId, resolve);
+        client.send({jsonrpc: '2.0', id: lastId, method, params});
     });
+    /** Give up on the request sent last, as a client does when its user stops it or it has waited too long. */
+    const cancel = () => client.send({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: lastId}});
     const init = await request('initialize', {
         protocolVersion: LATEST_PROTOCOL_VERSION,
         capabilities: {},
@@ -37,7 +38,7 @@ async function connect(options) {
     });
     assert.equal(init.error, undefined, JSON.stringify(init.error));
     await client.send({jsonrpc: '2.0', method: 'notifications/initialized'});
-    return {request, close: () => server.close()};
+    return {request, cancel, close: () => server.close()};
 }
 
 const bridge = {
@@ -95,6 +96,30 @@ test('a failed call reaches the client as an error result with its code', async 
         const {result} = await request('tools/call', {name: 'get_outlook_accounts', arguments: {}});
         assert.equal(result.isError, true);
         assert.match(result.content[0].text, /^\[ACCOUNT_NOT_FOUND\] /);
+    } finally {
+        await close();
+    }
+});
+
+test('a client that cancels a call stops what the call is doing', {timeout: 10_000}, async () => {
+    const started = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    const {request, cancel, close} = await connect({
+        bridge: {
+            withOptions: ({signal}) => ({
+                sendAllDrafts: () => {
+                    signal.addEventListener('abort', stopped.resolve);
+                    started.resolve();
+                    return stopped.promise;
+                },
+            }),
+        },
+    });
+    try {
+        void request('tools/call', {name: 'send_all_drafts', arguments: {email_account: 'a@example.com'}});
+        await started.promise;
+        await cancel();
+        await stopped.promise;
     } finally {
         await close();
     }

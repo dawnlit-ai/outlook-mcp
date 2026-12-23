@@ -2,7 +2,7 @@
 // sends, signature discovery, and the template emails themselves.
 import { z } from 'zod';
 import { InvalidRequestError } from '@dawnlit/outlook-bridge';
-import { json, text, toolHandler } from '../results';
+import { json, text } from '../results';
 import type { ToolContext } from './context';
 
 /** How a template email carries several variants — stated once, referenced by the tools that use it. */
@@ -35,7 +35,7 @@ function signatureNote(names: readonly string[]): string {
         : 'Several signatures configured — ask the user which one to use.';
 }
 
-export function registerComposeTools({server, bridge, readOnly, add}: ToolContext): void {
+export function registerComposeTools({server, readOnly, add, handler}: ToolContext): void {
     add('reply_outlook_email', 'write', () => server.registerTool('reply_outlook_email', {
         title: 'Reply to an Outlook email',
         description:
@@ -58,7 +58,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window; false saves silently to Drafts — use false for batches').default(true),
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
-    }, toolHandler(async (args) => {
+    }, handler(async (args, bridge) => {
         if (!args.html_body && !args.template_subject) {
             throw new InvalidRequestError('Provide either html_body or template_subject.');
         }
@@ -99,7 +99,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window for review; false saves silently to Drafts — use false for batches').default(true),
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
-    }, toolHandler(async (args) => {
+    }, handler(async (args, bridge) => {
         const {draftEntryId} = await bridge.sendOutlookEmail({
             emailAccount: args.email_account,
             to: args.to,
@@ -128,7 +128,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             'An empty list means no signature is set up: ask what to sign with rather than inventing a name. Names only — the signature itself is resolved when the email is composed.',
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async () => {
+    }, handler(async (_args, bridge) => {
         const names = await bridge.listOutlookSignatures();
         return json({signatures: names, count: names.length, note: signatureNote(names)});
     })));
@@ -157,7 +157,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
             : {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
-    }, toolHandler(async ({action, email_account, folder_name, subject, html_body, limit, include_body}) => {
+    }, handler(async ({action, email_account, folder_name, subject, html_body, limit, include_body}, bridge) => {
         if (action === 'list') {
             return json(await bridge.readTemplateEmails(email_account, {
                 folder: folder_name,

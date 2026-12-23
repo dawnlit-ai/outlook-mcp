@@ -32,7 +32,7 @@ test('an error from another copy of the bridge still reports its code', () => {
 });
 
 test('toolHandler passes a result through and turns a throw into an error result', async () => {
-    assert.deepEqual(await toolHandler(async n => text(`got ${n}`))(5), text('got 5'));
+    assert.deepEqual(await toolHandler(async (n, m) => text(`got ${n} and ${m}`))(5, 6), text('got 5 and 6'));
     const failed = await toolHandler(async () => {
         throw new Error('boom');
     })();

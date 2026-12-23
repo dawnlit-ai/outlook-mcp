@@ -75,6 +75,13 @@ They keep their names, and labels appear as folders. Two things need Outlook its
 `purge_deleted_items` action of `delete_outlook_emails`. Both are registered all the same, since a bridge can switch
 between the two while the server runs; their descriptions tell the model.
 
+### Cancelled calls
+
+When a client cancels a call, or gives up waiting for one and says so, the call stops: nothing more is read, sent or
+moved. What it had already done stays done, so before repeating a cancelled batch, look at what is left — with
+`outlook_drafts`, say. This goes through the bridge's `withOptions`, and a `signal` you gave the bridge yourself goes on
+working beside it. A bridge without `withOptions`, such as a fake, runs each call to its end.
+
 ## Tools
 
 | Tool                          | Access       | What it does                                                                                                         |

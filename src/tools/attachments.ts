@@ -2,13 +2,13 @@
 // image itself.
 import { z } from 'zod';
 import { extractAttachmentContent } from '../attachmentContent';
-import { contents, json, text, toolHandler } from '../results';
+import { contents, json, text } from '../results';
 import type { ToolContext } from './context';
 import { ENTRY_ID, STORE_ID } from './params';
 
 // Both tools leave the mailbox as it is; they only write a copy of the file to a
 // private scratch directory, which is why they count as reading tools.
-export function registerAttachmentTools({server, bridge, add}: ToolContext): void {
+export function registerAttachmentTools({server, add, handler}: ToolContext): void {
     add('save_outlook_attachment', 'read', () => server.registerTool('save_outlook_attachment', {
         title: 'Save an Outlook attachment',
         description: 'Save one attachment of an email to a private temporary directory and return the saved file\'s path. Pass the entry_id and store_id from the same listing row, and the file name exactly as the email\'s attachmentNames lists it.',
@@ -18,7 +18,7 @@ export function registerAttachmentTools({server, bridge, add}: ToolContext): voi
             store_id: STORE_ID,
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({entry_id, file_name, store_id}) => {
+    }, handler(async ({entry_id, file_name, store_id}, bridge) => {
         const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
         return text(saved.path);
     })));
@@ -35,7 +35,7 @@ export function registerAttachmentTools({server, bridge, add}: ToolContext): voi
             max_chars: z.number().int().min(500).max(200000).describe('Maximum characters of extracted text to return (default 20000)').default(20000),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({entry_id, file_name, store_id, max_chars}) => {
+    }, handler(async ({entry_id, file_name, store_id, max_chars}, bridge) => {
         const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
         const extracted = await extractAttachmentContent(saved.path);
         const about = {file: saved.path, subject: saved.subject, senderEmail: saved.senderEmail};

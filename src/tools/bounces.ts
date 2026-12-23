@@ -3,10 +3,10 @@
 // that bounced (stop mailing it, block a sender, fix a contact) is the host's
 // own rule, so it isn't here.
 import { z } from 'zod';
-import { json, toolHandler } from '../results';
+import { json } from '../results';
 import type { ToolContext } from './context';
 
-export function registerBounceTools({server, bridge, readOnly, add}: ToolContext): void {
+export function registerBounceTools({server, readOnly, add, handler}: ToolContext): void {
     const actions = readOnly ? (['list', 'report'] as const) : (['list', 'report', 'clean'] as const);
     add('outlook_bounces', 'read', () => server.registerTool('outlook_bounces', {
         title: 'Outlook bounce-backs',
@@ -26,7 +26,7 @@ export function registerBounceTools({server, bridge, readOnly, add}: ToolContext
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
             : {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
-    }, toolHandler(async ({action, email_account, days_back}) => {
+    }, handler(async ({action, email_account, days_back}, bridge) => {
         if (action === 'report') {
             return json(await bridge.readBounceReport(email_account, {daysBack: days_back}));
         }

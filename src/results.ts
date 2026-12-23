@@ -37,10 +37,10 @@ export function errorResult(error: unknown): CallToolResult {
 }
 
 /** Wrap a tool handler so every failure comes back as an error result. */
-export function toolHandler<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args) => Promise<CallToolResult> {
-    return async (args: Args) => {
+export function toolHandler<Args extends unknown[]>(fn: (...args: Args) => Promise<CallToolResult>): (...args: Args) => Promise<CallToolResult> {
+    return async (...args: Args) => {
         try {
-            return await fn(args);
+            return await fn(...args);
         } catch (error) {
             return errorResult(error);
         }

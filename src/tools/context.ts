@@ -1,5 +1,5 @@
 // What every tool module registers through.
-import type { McpServer, RegisteredTool } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer, RegisteredTool, ServerContext } from '@modelcontextprotocol/server';
 import type { OutlookBridge } from '@dawnlit/outlook-bridge';
 
 /** Every tool this package can register. */
@@ -30,7 +30,9 @@ export interface OutlookToolsOptions {
      * The bridge the tools call. Defaults to Outlook on this machine, under the
      * process-wide settings; pass `createOutlookBridge({ timeoutMs, tempDir, … })`
      * to give the tools their own, `createGmailBridge(…)` for Gmail mailboxes, or
-     * any object implementing `OutlookBridge` — a fake in tests, say.
+     * any object implementing `OutlookBridge` — a fake in tests, say. A call its
+     * client cancels is stopped through the bridge's `withOptions`: one without
+     * it carries on to the end.
      */
     bridge?: OutlookBridge;
     /**
@@ -52,9 +54,16 @@ type ToolAccess = 'read' | 'write';
 
 export interface ToolContext {
     readonly server: McpServer;
-    readonly bridge: OutlookBridge;
     readonly readOnly: boolean;
 
     /** Register a tool unless it is excluded, or writes while `readOnly` is set. */
     add(name: OutlookToolName, access: ToolAccess, register: () => RegisteredTool): void;
+
+    /**
+     * A tool's handler, from what the tool does with a call. `run` gets the bridge
+     * for that one call, which stops when the client cancels it: there is no other
+     * here, so no tool can go on sending or moving mail after its client gave up.
+     * A failure comes back as an error result.
+     */
+    handler<Args>(run: (args: Args, bridge: OutlookBridge) => Promise<CallToolResult>): (args: Args, call: ServerContext) => Promise<CallToolResult>;
 }
