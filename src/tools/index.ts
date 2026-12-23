@@ -4,7 +4,6 @@
 // counts as a given kind of email. A host layers those on by registering its
 // own tools beside these.
 import { createOutlookBridge, type OutlookBridge, type OutlookBridgeInstance } from '@dawnlit/outlook-bridge';
-import type { McpServer } from '@modelcontextprotocol/server';
 import { toolHandler } from '../results';
 import { registerAttachmentTools } from './attachments';
 import { registerBounceTools } from './bounces';
@@ -18,6 +17,7 @@ import {
     type OutlookToolsOptions,
     type RegisteredOutlookTools,
     type ToolContext,
+    type ToolServer,
 } from './context';
 
 /**
@@ -36,7 +36,7 @@ function stoppedBy(signal: AbortSignal, bridge: OutlookBridge): OutlookBridge {
  * `OutlookToolsOptions` to register a read-only set, leave tools out, or point
  * them at a configured bridge. Returns the registered tools by name.
  */
-export function registerOutlookTools(server: McpServer, options: OutlookToolsOptions = {}): RegisteredOutlookTools {
+export function registerOutlookTools(server: ToolServer, options: OutlookToolsOptions = {}): RegisteredOutlookTools {
     const exclude = new Set<string>(options.exclude ?? []);
     const unknown = [...exclude].filter(name => !(OUTLOOK_TOOL_NAMES as readonly string[]).includes(name));
     if (unknown.length > 0) {

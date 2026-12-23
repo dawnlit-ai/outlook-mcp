@@ -145,7 +145,7 @@ an app's own stored templates, rules for when to block a sender. Build those as 
 
 ```bash
 npm run build   # tsc → dist/
-npm test        # build, then node:test — no Outlook needed
+npm test        # build, check that the examples above compile, then node:test — no Outlook needed
 ```
 
 The tests register the tools against a recording server with a fake bridge (what each tool declares and hands the

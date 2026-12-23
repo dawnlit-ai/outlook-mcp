@@ -52,8 +52,15 @@ export type RegisteredOutlookTools = Partial<Record<OutlookToolName, RegisteredT
 /** Whether a tool can change the mailbox or send mail. */
 type ToolAccess = 'read' | 'write';
 
+/**
+ * What the tools need of an `McpServer`. Asking for the whole class would refuse the
+ * server of every TypeScript project built as ES modules: the SDK declares it once for
+ * those and once for CommonJS, and private members keep the two from matching.
+ */
+export type ToolServer = Pick<McpServer, 'registerTool'>;
+
 export interface ToolContext {
-    readonly server: McpServer;
+    readonly server: ToolServer;
     readonly readOnly: boolean;
 
     /** Register a tool unless it is excluded, or writes while `readOnly` is set. */
