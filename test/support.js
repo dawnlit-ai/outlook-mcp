@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 /** Every directory `tempPath` made, removed when the test process exits. */
 const scratchDirs = [];
@@ -53,4 +54,56 @@ function pdfBytes(pageTexts) {
     return Buffer.from(pdf, 'latin1');
 }
 
-module.exports = {tempPath, writeTemp, pdfBytes};
+/** A zip of `parts`, each a name and its contents. */
+function zipBytes(parts) {
+    const files = [];
+    const directory = [];
+    let offset = 0;
+    for (const [name, contents] of Object.entries(parts)) {
+        const data = zlib.deflateRawSync(contents);
+        // What a file's own header and its entry in the directory both hold.
+        const about = Buffer.alloc(26);
+        about.writeUInt16LE(20, 0);
+        about.writeUInt16LE(8, 4);
+        about.writeUInt32LE(zlib.crc32(contents), 10);
+        about.writeUInt32LE(data.length, 14);
+        about.writeUInt32LE(Buffer.byteLength(contents), 18);
+        about.writeUInt16LE(Buffer.byteLength(name), 22);
+        const where = Buffer.alloc(14);
+        where.writeUInt32LE(offset, 10);
+        const file = Buffer.concat([Buffer.from('PK\x03\x04'), about, Buffer.from(name), data]);
+        files.push(file);
+        directory.push(Buffer.from('PK\x01\x02\x14\0'), about, where, Buffer.from(name));
+        offset += file.length;
+    }
+    const end = Buffer.alloc(22);
+    end.write('PK\x05\x06');
+    end.writeUInt16LE(files.length, 8);
+    end.writeUInt16LE(files.length, 10);
+    end.writeUInt32LE(Buffer.concat(directory).length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...files, ...directory, end]);
+}
+
+/**
+ * A minimal .xlsx. `sheets` is each worksheet's XML by the sheet's name, and `strings`
+ * and `styles` what the shared strings and the style sheet hold.
+ */
+function xlsxBytes(sheets, {strings = '', styles = '', date1904 = false} = {}) {
+    const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const names = Object.keys(sheets);
+    return zipBytes({
+        '_rels/.rels': `<Relationships><Relationship Id="r1" Type="${type}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+        'xl/workbook.xml': `<workbook xmlns:r="${type}"><workbookPr date1904="${Number(date1904)}"/><sheets>`
+            + names.map((name, i) => `<sheet name="${name}" sheetId="${i + 1}" r:id="s${i}"/>`).join('') + '</sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships>'
+            + names.map((_, i) => `<Relationship Id="s${i}" Type="${type}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')
+            + `<Relationship Id="t1" Type="${type}/sharedStrings" Target="sharedStrings.xml"/>`
+            + `<Relationship Id="t2" Type="${type}/styles" Target="/xl/styles.xml"/></Relationships>`,
+        'xl/sharedStrings.xml': `<sst>${strings}</sst>`,
+        'xl/styles.xml': `<styleSheet>${styles}</styleSheet>`,
+        ...Object.fromEntries(names.map((name, i) => [`xl/worksheets/sheet${i}.xml`, `<worksheet>${sheets[name]}</worksheet>`])),
+    });
+}
+
+module.exports = {tempPath, writeTemp, pdfBytes, zipBytes, xlsxBytes};

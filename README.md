@@ -130,7 +130,9 @@ On Gmail, `[PERMISSION_DENIED] …` means Google refused, most often because a s
   formats, or an image's bytes for an image block. It resolves to an `ExtractedAttachment` — an `ExtractedText` or an
   `ExtractedImage`, all three exported as types — and an image over `MAX_IMAGE_BYTES` comes back as a note, not bytes.
 - `readPdfText(path)`, `readXlsxText(path)` — the two extractors on their own. `readPdfText` is also available as
-  `@dawnlit/outlook-mcp/pdf`, which loads nothing else.
+  `@dawnlit/outlook-mcp/pdf`, which loads nothing else. `readXlsxText` gives each cell as the sheet shows it, `51%`
+  rather than `0.51`, and dates as `YYYY-MM-DD`. It is safe on a file from a stranger: a workbook too large to read in
+  full, whatever its size on disk, ends with a line that says so.
 - `OUTLOOK_TOOL_NAMES` and the `OutlookToolName`, `OutlookToolsOptions` and `RegisteredOutlookTools` types.
 
 ## What's deliberately not here

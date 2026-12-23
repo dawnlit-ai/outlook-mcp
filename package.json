@@ -50,7 +50,6 @@
   },
   "dependencies": {
     "@dawnlit/outlook-bridge": "^2.6.0",
-    "exceljs": "^4.4.0",
     "pdf-parse": "^2.4.5"
   },
   "peerDependencies": {

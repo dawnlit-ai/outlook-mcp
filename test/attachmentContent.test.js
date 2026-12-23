@@ -1,9 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const ExcelJS = require('exceljs');
 
 const {extractAttachmentContent} = require('../dist/attachmentContent.js');
-const {tempPath, writeTemp, pdfBytes} = require('./support');
+const {writeTemp, pdfBytes, xlsxBytes} = require('./support');
 
 test('a plain-text attachment is read verbatim', async () => {
     const result = await extractAttachmentContent(writeTemp('note.txt', 'line one\nline two'));
@@ -32,17 +31,10 @@ test('an unhandled extension is reported rather than guessed at', async () => {
 });
 
 test('a sparse spreadsheet row keeps each value under its own column', async () => {
-    const file = tempPath('sheet.xlsx');
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Prices');
-    sheet.getCell('A1').value = 'Item';
-    sheet.getCell('B1').value = 'Small';
-    sheet.getCell('C1').value = 'Large';
-    sheet.getCell('D1').value = 'Notes';
-    sheet.getCell('A2').value = 'Widget';
-    sheet.getCell('D2').value = 'on request';
-    await workbook.xlsx.writeFile(file);
-    const result = await extractAttachmentContent(file);
+    const strings = ['Item', 'Small', 'Large', 'Notes', 'Widget', 'on request'].map(text => `<si><t>${text}</t></si>`).join('');
+    const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>'
+        + '<row r="2"><c r="A2" t="s"><v>4</v></c><c r="D2" t="s"><v>5</v></c></row>';
+    const result = await extractAttachmentContent(writeTemp('sheet.xlsx', xlsxBytes({Prices: `<sheetData>${rows}</sheetData>`}, {strings})));
     assert.equal(result.format, 'xlsx');
     assert.equal(result.text, '# Prices\nItem\tSmall\tLarge\tNotes\nWidget\t\t\ton request');
 });

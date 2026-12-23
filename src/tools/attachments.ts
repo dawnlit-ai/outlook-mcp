@@ -26,7 +26,7 @@ export function registerAttachmentTools({server, add, handler}: ToolContext): vo
     add('read_outlook_attachment', 'read', () => server.registerTool('read_outlook_attachment', {
         title: 'Read an Outlook attachment',
         description:
-            "Open one attachment of an email and return its contents: the text of a PDF, a spreadsheet (.xlsx, one tab-separated row per line) or a text file; a JPEG, PNG, GIF or WebP image as an inline image to look at directly. Another format, or an image too large to inline, comes back as a note with the saved file's path. " +
+            "Open one attachment of an email and return its contents: the text of a PDF, a spreadsheet (.xlsx, one tab-separated row per line, figures as the sheet shows them and dates as YYYY-MM-DD) or a text file; a JPEG, PNG, GIF or WebP image as an inline image to look at directly. Another format, or an image too large to inline, comes back as a note with the saved file's path. " +
             'Pass the entry_id and store_id from the same listing row, and the file name from its attachmentNames. The result echoes the resolved email\'s subject and senderEmail: check they match the email you meant before relying on what you read, since replies in one thread share a subject.',
         inputSchema: z.object({
             entry_id: ENTRY_ID,
