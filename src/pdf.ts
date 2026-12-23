@@ -11,7 +11,7 @@ import { PDFParse } from 'pdf-parse';
  * pages themselves.
  */
 export async function readPdfText(filePath: string): Promise<string> {
-    const parser = new PDFParse({ data: fs.readFileSync(filePath) });
+    const parser = new PDFParse({data: fs.readFileSync(filePath)});
     try {
         const parsed = await parser.getText();
         return parsed.pages.some(page => page.text.trim()) ? parsed.text : '';

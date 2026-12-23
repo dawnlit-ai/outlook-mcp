@@ -5,7 +5,7 @@ import { InvalidRequestError } from '@dawnlit/outlook-bridge';
 import { json, toolHandler } from '../results';
 import type { ToolContext } from './context';
 
-export function registerDraftTools({ server, bridge, readOnly, add }: ToolContext): void {
+export function registerDraftTools({server, bridge, readOnly, add}: ToolContext): void {
     const actions = readOnly ? (['list'] as const) : (['list', 'delete', 'send'] as const);
     add('outlook_drafts', 'read', () => server.registerTool('outlook_drafts', {
         title: 'Outlook drafts',
@@ -28,11 +28,11 @@ export function registerDraftTools({ server, bridge, readOnly, add }: ToolContex
             preview_chars: z.number().int().min(0).max(2000).describe("'list' only: characters of body preview per draft (default 300) — raise it when drafts share a long greeting").default(300),
         }),
         annotations: readOnly
-            ? { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
-            : { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    }, toolHandler(async ({ action, email_account, entry_ids, limit, preview_chars }) => {
+            ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
+            : {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
+    }, toolHandler(async ({action, email_account, entry_ids, limit, preview_chars}) => {
         if (action === 'list') {
-            return json(await bridge.listOutlookDrafts(email_account, { limit, previewChars: preview_chars }));
+            return json(await bridge.listOutlookDrafts(email_account, {limit, previewChars: preview_chars}));
         }
         if (!entry_ids || entry_ids.length === 0) {
             throw new InvalidRequestError(`action '${action}' needs \`entry_ids\` — list the drafts first and pass the ids you mean.`);
@@ -55,6 +55,6 @@ export function registerDraftTools({ server, bridge, readOnly, add }: ToolContex
         inputSchema: z.object({
             email_account: z.string().describe('Outlook email account address whose drafts to send'),
         }),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    }, toolHandler(async ({ email_account }) => json(await bridge.sendAllDrafts(email_account)))));
+        annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
+    }, toolHandler(async ({email_account}) => json(await bridge.sendAllDrafts(email_account)))));
 }

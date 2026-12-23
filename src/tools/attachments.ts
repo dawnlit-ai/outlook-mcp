@@ -8,7 +8,7 @@ import { ENTRY_ID, STORE_ID } from './params';
 
 // Both tools leave the mailbox as it is; they only write a copy of the file to a
 // private scratch directory, which is why they count as reading tools.
-export function registerAttachmentTools({ server, bridge, add }: ToolContext): void {
+export function registerAttachmentTools({server, bridge, add}: ToolContext): void {
     add('save_outlook_attachment', 'read', () => server.registerTool('save_outlook_attachment', {
         title: 'Save an Outlook attachment',
         description: 'Save one attachment of an email to a private temporary directory and return the saved file\'s path. Pass the entry_id and store_id from the same listing row, and the file name exactly as the email\'s attachmentNames lists it.',
@@ -17,9 +17,9 @@ export function registerAttachmentTools({ server, bridge, add }: ToolContext): v
             file_name: z.string().max(500).describe("The attachment's file name (e.g. 'invoice.pdf'), from the email's attachmentNames"),
             store_id: STORE_ID,
         }),
-        annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    }, toolHandler(async ({ entry_id, file_name, store_id }) => {
-        const saved = await bridge.saveEmailAttachment({ entryId: entry_id, storeId: store_id }, file_name);
+        annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
+    }, toolHandler(async ({entry_id, file_name, store_id}) => {
+        const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
         return text(saved.path);
     })));
 
@@ -34,23 +34,23 @@ export function registerAttachmentTools({ server, bridge, add }: ToolContext): v
             store_id: STORE_ID,
             max_chars: z.number().int().min(500).max(200000).describe('Maximum characters of extracted text to return (default 20000)').default(20000),
         }),
-        annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    }, toolHandler(async ({ entry_id, file_name, store_id, max_chars }) => {
-        const saved = await bridge.saveEmailAttachment({ entryId: entry_id, storeId: store_id }, file_name);
+        annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
+    }, toolHandler(async ({entry_id, file_name, store_id, max_chars}) => {
+        const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
         const extracted = await extractAttachmentContent(saved.path);
-        const about = { file: saved.path, subject: saved.subject, senderEmail: saved.senderEmail };
+        const about = {file: saved.path, subject: saved.subject, senderEmail: saved.senderEmail};
 
         if (extracted.type === 'image') {
             return contents(
                 {
                     type: 'text',
-                    text: JSON.stringify({ ...about, type: 'image', mimeType: extracted.mimeType }, null, 2)
+                    text: JSON.stringify({...about, type: 'image', mimeType: extracted.mimeType}, null, 2)
                 },
-                { type: 'image', data: extracted.data, mimeType: extracted.mimeType },
+                {type: 'image', data: extracted.data, mimeType: extracted.mimeType},
             );
         }
         if (!extracted.text) {
-            return json({ ...about, type: extracted.format, text: '', note: extracted.note });
+            return json({...about, type: extracted.format, text: '', note: extracted.note});
         }
         const truncated = extracted.text.length > max_chars;
         return json({

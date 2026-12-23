@@ -21,7 +21,7 @@ function sendStatus(sendImmediately: boolean, openDraftWindow: boolean): string 
     return openDraftWindow ? 'Email displayed in Outlook for review.' : 'Draft saved to the Outlook Drafts folder.';
 }
 
-export function registerComposeTools({ server, bridge, readOnly, add }: ToolContext): void {
+export function registerComposeTools({server, bridge, readOnly, add}: ToolContext): void {
     add('reply_outlook_email', 'write', () => server.registerTool('reply_outlook_email', {
         title: 'Reply to an Outlook email',
         description:
@@ -43,7 +43,7 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             send_immediately: z.boolean().describe('true sends now; false (default) stages a draft').default(false),
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window; false saves silently to Drafts — use false for batches').default(true),
         }),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
     }, toolHandler(async (args) => {
         if (!args.html_body && !args.template_subject) {
             throw new InvalidRequestError('Provide either html_body or template_subject.');
@@ -61,7 +61,7 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             sendImmediately: args.send_immediately,
             openDraftWindow: args.open_draft_window,
         });
-        return json({ ...result, status: replyStatus(args.send_immediately, args.open_draft_window) });
+        return json({...result, status: replyStatus(args.send_immediately, args.open_draft_window)});
     })));
 
     add('send_outlook_email', 'write', () => server.registerTool('send_outlook_email', {
@@ -84,9 +84,9 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             send_immediately: z.boolean().describe('true sends now; false (default) stages a draft').default(false),
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window for review; false saves silently to Drafts — use false for batches').default(true),
         }),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
     }, toolHandler(async (args) => {
-        const { draftEntryId } = await bridge.sendOutlookEmail({
+        const {draftEntryId} = await bridge.sendOutlookEmail({
             emailAccount: args.email_account,
             to: args.to,
             cc: args.cc,
@@ -112,7 +112,7 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             'Exactly one name means use it; several means ASK THE USER which to sign with — signatures belong to the machine, not to an account, so never infer one from the sending address. ' +
             'An empty list means no signature is set up: ask what to sign with rather than inventing a name. Names only — the signature itself is resolved when the email is composed.',
         inputSchema: z.object({}),
-        annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, toolHandler(async () => {
         const names = await bridge.listOutlookSignatures();
         const note = names.length === 0
@@ -120,7 +120,7 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             : names.length === 1
                 ? 'One signature configured — use it without asking.'
                 : 'Several signatures configured — ask the user which one to use.';
-        return json({ signatures: names, count: names.length, note });
+        return json({signatures: names, count: names.length, note});
     })));
 
     const templateActions = readOnly ? (['list'] as const) : (['list', 'save'] as const);
@@ -145,9 +145,9 @@ export function registerComposeTools({ server, bridge, readOnly, add }: ToolCont
             include_body: z.boolean().describe("'list' only: false (default) returns subjects, sections, placeholders and a preview; true adds each full htmlBody — pair it with `subject`.").default(false),
         }),
         annotations: readOnly
-            ? { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
-            : { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    }, toolHandler(async ({ action, email_account, folder_name, subject, html_body, limit, include_body }) => {
+            ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
+            : {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+    }, toolHandler(async ({action, email_account, folder_name, subject, html_body, limit, include_body}) => {
         if (action === 'list') {
             return json(await bridge.readTemplateEmails(email_account, {
                 folder: folder_name,

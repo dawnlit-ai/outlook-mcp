@@ -51,7 +51,7 @@ export interface ExtractedImage {
 export type ExtractedAttachment = ExtractedText | ExtractedImage;
 
 function unreadable(format: string, note: string): ExtractedText {
-    return { type: 'text', format, text: '', note };
+    return {type: 'text', format, text: '', note};
 }
 
 function readTextFile(filePath: string): string {
@@ -77,7 +77,7 @@ export async function extractAttachmentContent(filePath: string): Promise<Extrac
         if (fs.statSync(filePath).size > MAX_IMAGE_BYTES) {
             return unreadable(format, `The image is larger than the ${(MAX_IMAGE_BYTES / 1024 / 1024).toFixed(1)} MB an image block holds — open the file at its path.`);
         }
-        return { type: 'image', data: fs.readFileSync(filePath).toString('base64'), mimeType };
+        return {type: 'image', data: fs.readFileSync(filePath).toString('base64'), mimeType};
     }
     if (UNSUPPORTED_IMAGE_EXTENSIONS.includes(extension)) {
         return unreadable(format, `Image blocks carry JPEG, PNG, GIF and WebP only — convert this ${format.toUpperCase()}, or open the file at its path.`);
@@ -85,10 +85,10 @@ export async function extractAttachmentContent(filePath: string): Promise<Extrac
     if (extension === '.pdf') {
         const text = await readPdfText(filePath);
         return text.trim()
-            ? { type: 'text', format, text }
+            ? {type: 'text', format, text}
             : unreadable(format, 'The PDF has no text layer — it is probably a scan. Open the file at its path to view it.');
     }
-    if (extension === '.xlsx') return { type: 'text', format, text: await readXlsxText(filePath) };
-    if (TEXT_EXTENSIONS.includes(extension)) return { type: 'text', format, text: readTextFile(filePath) };
+    if (extension === '.xlsx') return {type: 'text', format, text: await readXlsxText(filePath)};
+    if (TEXT_EXTENSIONS.includes(extension)) return {type: 'text', format, text: readTextFile(filePath)};
     return unreadable(format, `No text extractor for '${extension || 'files without an extension'}' — open the file at its path.`);
 }

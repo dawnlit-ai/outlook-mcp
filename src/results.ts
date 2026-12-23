@@ -3,7 +3,7 @@ import type { CallToolResult, ImageContent, TextContent } from '@modelcontextpro
 import { OutlookError } from '@dawnlit/outlook-bridge';
 
 export function text(value: string): CallToolResult {
-    return { content: [{ type: 'text', text: value }] };
+    return {content: [{type: 'text', text: value}]};
 }
 
 export function json(value: unknown): CallToolResult {
@@ -12,7 +12,7 @@ export function json(value: unknown): CallToolResult {
 
 /** A result from several content blocks — e.g. JSON metadata beside an inline image. */
 export function contents(...blocks: (TextContent | ImageContent)[]): CallToolResult {
-    return { content: blocks };
+    return {content: blocks};
 }
 
 /**
@@ -33,7 +33,7 @@ function errorCode(error: unknown): string | undefined {
 export function errorResult(error: unknown): CallToolResult {
     const message = error instanceof Error ? error.message : String(error);
     const code = errorCode(error);
-    return { isError: true, content: [{ type: 'text', text: code ? `[${code}] ${message}` : message }] };
+    return {isError: true, content: [{type: 'text', text: code ? `[${code}] ${message}` : message}]};
 }
 
 /** Wrap a tool handler so every failure comes back as an error result. */

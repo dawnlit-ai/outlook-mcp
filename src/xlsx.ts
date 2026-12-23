@@ -11,9 +11,9 @@ export async function readXlsxText(filePath: string): Promise<string> {
     const lines: string[] = [];
     workbook.worksheets.forEach(sheet => {
         lines.push(`# ${sheet.name}`);
-        sheet.eachRow({ includeEmpty: false }, row => {
+        sheet.eachRow({includeEmpty: false}, row => {
             const cells: string[] = [];
-            row.eachCell({ includeEmpty: true }, cell => {
+            row.eachCell({includeEmpty: true}, cell => {
                 cells.push(String(cell.text ?? '').trim());
             });
             // Trailing blanks sit under no heading; a ragged tail of tabs is noise.
