@@ -5,7 +5,7 @@ register Outlook reading, searching, replying, drafting, template, attachment an
 one call. Every tool is a thin, generic wrapper over the bridge — no application's business rules — so it serves a
 logistics assistant, a sales CRM or a personal agent equally.
 
-Works wherever the bridge does: Outlook on Windows, and legacy Outlook for Mac.
+Works wherever the bridge does: Outlook on Windows, legacy Outlook for Mac, and [Gmail](#gmail) on any platform.
 
 ## Install
 
@@ -20,7 +20,7 @@ If your own code imports the bridge — to pass a configured `bridge`, as under 
 yourself, at a version this package accepts:
 
 ```bash
-npm install @dawnlit/outlook-bridge@^2.2
+npm install @dawnlit/outlook-bridge@^2.6
 ```
 
 npm's hoisting would find it anyway, but pnpm and Yarn Plug'n'Play refuse to import a package you haven't declared.
@@ -57,27 +57,45 @@ const tools = registerOutlookTools(server, {
 tools.list_outlook_inbox?.disable(); // each registered tool is the SDK's handle
 ```
 
+### Gmail
+
+The tools work on Gmail mailboxes too, with no Outlook installed. Give them the bridge's Gmail side, which takes the
+mailboxes signed in to and a token for each ([how to sign in](https://github.com/dawnlit-ai/outlook-bridge#gmail)):
+
+```ts
+import { createGmailBridge } from '@dawnlit/outlook-bridge';
+
+registerOutlookTools(server, {
+    bridge: createGmailBridge({ accounts, accessToken, open }),
+});
+```
+
+They keep their names, and labels appear as folders. Two things need Outlook itself, and fail on Gmail with
+`[NOT_IMPLEMENTED]`: `read_selected_outlook_email`, which you can leave out with `exclude`, and the
+`purge_deleted_items` action of `delete_outlook_emails`. Both are registered all the same, since a bridge can switch
+between the two while the server runs; their descriptions tell the model.
+
 ## Tools
 
 | Tool                          | Access       | What it does                                                                                                         |
 |-------------------------------|--------------|----------------------------------------------------------------------------------------------------------------------|
-| `get_outlook_accounts`        | read         | The mailboxes the Outlook profile can reach.                                                                         |
+| `get_outlook_accounts`        | read         | The mailboxes the tools can reach.                                                                                   |
 | `list_outlook_inbox`          | read         | Recent mail from the Inbox root or one folder (including Sent Items, Drafts, …), with previews and attachment names. |
 | `search_outlook_inbox`        | read         | The Inbox and every folder under it, by subject glob or regex, date window, attachments and folder.                  |
 | `read_outlook_email_body`     | read         | One email's plain-text body, split from the quoted thread.                                                           |
-| `read_selected_outlook_email` | read         | The email selected or open in Outlook, with its ids, its folder, and its body split from the quoted thread.          |
-| `list_outlook_inbox_folders`  | read         | The folders under the Inbox, with item counts.                                                                       |
-| `list_outlook_signatures`     | read         | The Outlook signature names on this machine.                                                                         |
+| `read_selected_outlook_email` | read         | The email selected or open in Outlook (not Gmail), with its ids, its folder, and its body less the quoted thread.    |
+| `list_outlook_inbox_folders`  | read         | The folders under the Inbox, or every folder in the mailbox, with item counts.                                       |
+| `list_outlook_signatures`     | read         | The names of the signatures set up, and which to use.                                                                |
 | `outlook_templates`           | read / write | Template emails in a mailbox folder: `list`, and `save` a new one.                                                   |
 | `save_outlook_attachment`     | read         | Save one attachment to a private temp directory; returns its path.                                                   |
 | `read_outlook_attachment`     | read         | An attachment's text (PDF, .xlsx, text files) or its image, inline.                                                  |
 | `outlook_drafts`              | read / write | The account's drafts: `list`, and `delete` or `send` chosen ones.                                                    |
 | `outlook_bounces`             | read / write | Bounce-backs: `list` them, `report` which sent messages bounced and for whom, `clean` them out.                      |
-| `move_outlook_emails`         | write        | File emails into a folder — including Deleted Items, recoverably.                                                    |
+| `move_outlook_emails`         | write        | File emails into a folder, by name or full path — including Deleted Items, recoverably; returns their new ids.       |
 | `reply_outlook_email`         | write        | A threaded reply, from HTML or a template (section, placeholders, signature); a silent draft reports its id.         |
 | `send_outlook_email`          | write        | A new email: to/cc/bcc, attachments, a signature, sent or staged as a draft (a silent draft reports its id).         |
 | `send_all_drafts`             | write        | Send every draft of an account.                                                                                      |
-| `delete_outlook_emails`       | write        | Delete mail by id (dry-run first; received and sent mail refused by default), or purge Deleted Items.                |
+| `delete_outlook_emails`       | write        | Delete mail by id (dry-run first; received and sent mail refused by default), or purge Deleted Items (not on Gmail). |
 
 With `readOnly`, the write tools aren't registered, `outlook_templates` and `outlook_drafts` offer only `list`, and
 `outlook_bounces` only `list` and `report`.
@@ -95,6 +113,9 @@ kind of failure rather than parse its wording.
 On a Mac, `[PERMISSION_DENIED] …` means macOS kept the bridge from Outlook's profile, the only place a Microsoft 365
 mailbox synced through Microsoft's cloud is listed. The message names the app to give **Full Disk Access** — the one
 running your server, or the terminal or editor it was started from.
+
+On Gmail, `[PERMISSION_DENIED] …` means Google refused, most often because a sign-in has ended and has to be made again.
+`[API_FAILED] …` is any other refusal, or Google out of reach.
 
 ## Also exported
 

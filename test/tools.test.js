@@ -125,7 +125,7 @@ test('send_outlook_email merges both attachment parameters and passes bcc', asyn
     const [params] = bridge.calls.at(-1).args;
     assert.deepEqual(params.attachments, ['/tmp/one.pdf', '/tmp/two.pdf']);
     assert.equal(params.bcc, 'z@y.com');
-    assert.equal(result.content[0].text, 'Draft saved to the Outlook Drafts folder.', 'no id, no id sentence');
+    assert.equal(result.content[0].text, 'Draft saved to the Drafts folder.', 'no id, no id sentence');
 });
 
 test('send_outlook_email reports the id of a draft it saved silently', async () => {
@@ -136,7 +136,7 @@ test('send_outlook_email reports the id of a draft it saved silently', async () 
     });
     assert.equal(
         result.content[0].text,
-        'Draft saved to the Outlook Drafts folder. Its entryId is D1 — pass it to outlook_drafts to send or delete exactly this draft.',
+        'Draft saved to the Drafts folder. Its entryId is D1 — pass it to outlook_drafts to send or delete exactly this draft.',
     );
 });
 
@@ -346,4 +346,28 @@ test('read_outlook_attachment reports a missing attachment by code', async () =>
     const result = await call(server, 'read_outlook_attachment', {entry_id: 'E1', file_name: 'x.pdf'});
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /^\[NOT_FOUND\] Attachment/);
+});
+
+test('list_outlook_inbox_folders lists under the Inbox, or the whole mailbox when asked', async () => {
+    const server = recordingServer();
+    const bridge = fakeBridge({listInboxFolders: []});
+    registerOutlookTools(server, {bridge});
+    await call(server, 'list_outlook_inbox_folders', {email_account: 'a@b.com'});
+    assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', {from: 'inbox', maxDepth: 2}]);
+    await call(server, 'list_outlook_inbox_folders', {email_account: 'a@b.com', from: 'mailbox', max_depth: 1});
+    assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', {from: 'mailbox', maxDepth: 1}]);
+});
+
+test('list_outlook_signatures says which to use: the sending address\'s own where they are named by address', async () => {
+    const noteFor = async names => {
+        const server = recordingServer();
+        registerOutlookTools(server, {bridge: fakeBridge({listOutlookSignatures: names})});
+        return JSON.parse((await call(server, 'list_outlook_signatures')).content[0].text).note;
+    };
+    assert.match(await noteFor([]), /^No signatures found/);
+    assert.match(await noteFor(['Work']), /use it without asking/);
+    assert.match(await noteFor(['Work', 'a@b.com']), /ask the user which one/);
+    for (const names of [['a@b.com', 'c@d.com'], ['c@d.com']]) {
+        assert.match(await noteFor(names), /the one for the address you are sending from, and if there is none, ask/, 'even when there is only one');
+    }
 });

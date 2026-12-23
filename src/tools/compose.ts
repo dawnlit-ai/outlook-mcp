@@ -7,7 +7,7 @@ import type { ToolContext } from './context';
 
 /** How a template email carries several variants — stated once, referenced by the tools that use it. */
 const TEMPLATE_MECHANICS =
-    'A template serving several kinds of reply holds each variant between [[SECTION]] ... [[/SECTION]] markers around one shared greeting and closing, with {{PLACEHOLDER}} where text is filled in (and {{SIGNATURE}} for an Outlook signature). reply_outlook_email resolves all of that itself.';
+    'A template serving several kinds of reply holds each variant between [[SECTION]] ... [[/SECTION]] markers around one shared greeting and closing, with {{PLACEHOLDER}} where text is filled in (and {{SIGNATURE}} for a signature). reply_outlook_email resolves all of that itself.';
 
 /** What happened to a reply, as `status` has always reported it. */
 function replyStatus(sendImmediately: boolean, openDraftWindow: boolean): string {
@@ -18,7 +18,21 @@ function replyStatus(sendImmediately: boolean, openDraftWindow: boolean): string
 /** What happened to a new email, as the tool has always reported it. */
 function sendStatus(sendImmediately: boolean, openDraftWindow: boolean): string {
     if (sendImmediately) return 'Email sent.';
-    return openDraftWindow ? 'Email displayed in Outlook for review.' : 'Draft saved to the Outlook Drafts folder.';
+    return openDraftWindow ? 'Draft opened for review.' : 'Draft saved to the Drafts folder.';
+}
+
+/**
+ * Which of the signatures there are to sign with. Gmail's are named by the address each
+ * signs for. Outlook's belong to the machine, whatever they are called.
+ */
+function signatureNote(names: readonly string[]): string {
+    if (names.length === 0) return 'No signatures found — ask the user what to sign with.';
+    if (names.every(name => /^[^\s@]+@[^\s@]+$/.test(name))) {
+        return 'Each signature is named by the address it signs for — use the one for the address you are sending from, and if there is none, ask the user what to sign with.';
+    }
+    return names.length === 1
+        ? 'One signature configured — use it without asking.'
+        : 'Several signatures configured — ask the user which one to use.';
 }
 
 export function registerComposeTools({server, bridge, readOnly, add}: ToolContext): void {
@@ -39,7 +53,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             template_folder: z.string().max(300).describe("Folder holding the template (default 'Templates')").default('Templates'),
             template_section: z.string().max(60).describe('Which [[SECTION]] of the template to keep; the others and every marker are removed. Required when the template has sections — the call fails rather than send a body with markers in it. outlook_templates reports each template\'s sections.').optional(),
             template_placeholders: z.record(z.string(), z.string().max(50000)).describe('{{PLACEHOLDER}} → HTML to substitute, e.g. {"QUESTIONS": "line one<br>line two"}. Fails if a named placeholder isn\'t in the template.').optional(),
-            signature: z.string().max(200).describe("Name of an Outlook signature (from list_outlook_signatures), images included. It fills the body's {{SIGNATURE}} placeholder — required when a template has one — or otherwise goes below your text.").optional(),
+            signature: z.string().max(200).describe("Name of a signature (from list_outlook_signatures), images included. It fills the body's {{SIGNATURE}} placeholder — required when a template has one — or otherwise goes below your text.").optional(),
             send_immediately: z.boolean().describe('true sends now; false (default) stages a draft').default(false),
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window; false saves silently to Drafts — use false for batches').default(true),
         }),
@@ -80,7 +94,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             html_body: z.string().max(200000).describe('HTML body'),
             attachment_path: z.string().max(1000).describe('Absolute path of one file to attach').optional(),
             attachment_paths: z.array(z.string().max(1000)).max(50).describe('Absolute paths of several files to attach').optional(),
-            signature: z.string().max(200).describe("Name of an Outlook signature (from list_outlook_signatures) to sign with, images included: in the body's {{SIGNATURE}} placeholder if it has one, otherwise at the end. Outlook adds no signature of its own to an email sent this way.").optional(),
+            signature: z.string().max(200).describe("Name of a signature (from list_outlook_signatures) to sign with, images included: in the body's {{SIGNATURE}} placeholder if it has one, otherwise at the end. An email sent this way is signed only if you name one.").optional(),
             send_immediately: z.boolean().describe('true sends now; false (default) stages a draft').default(false),
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window for review; false saves silently to Drafts — use false for batches').default(true),
         }),
@@ -108,19 +122,15 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
     add('list_outlook_signatures', 'read', () => server.registerTool('list_outlook_signatures', {
         title: 'List Outlook signatures',
         description:
-            "List the names of the Outlook signatures set up on this machine, for the `signature` of reply_outlook_email and send_outlook_email. " +
-            'Exactly one name means use it; several means ASK THE USER which to sign with — signatures belong to the machine, not to an account, so never infer one from the sending address. ' +
+            "List the names of the signatures set up, for the `signature` of reply_outlook_email and send_outlook_email. The `note` says which to use. " +
+            "Gmail's are named by the address each signs for: use the one for the address you are sending from. " +
+            "Outlook's belong to the machine, not to an account: exactly one means use it; several means ASK THE USER which to sign with, never inferring one from the sending address. " +
             'An empty list means no signature is set up: ask what to sign with rather than inventing a name. Names only — the signature itself is resolved when the email is composed.',
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, toolHandler(async () => {
         const names = await bridge.listOutlookSignatures();
-        const note = names.length === 0
-            ? 'No Outlook signatures found — ask the user what to sign with.'
-            : names.length === 1
-                ? 'One signature configured — use it without asking.'
-                : 'Several signatures configured — ask the user which one to use.';
-        return json({signatures: names, count: names.length, note});
+        return json({signatures: names, count: names.length, note: signatureNote(names)});
     })));
 
     const templateActions = readOnly ? (['list'] as const) : (['list', 'save'] as const);
@@ -132,7 +142,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
             "'list' returns each template's subject, `sections` and `placeholders`. Template bodies are often Word-generated and run to tens of thousands of characters each, so the default include_body:false — subjects, sections, placeholders and a short preview — is what to use to confirm a template is intact. " +
             "Reply through reply_outlook_email's template_subject, which resolves the body itself; fetching a body (`subject` + include_body:true) is for inspecting a template that looks broken. " +
             "If the folder doesn't exist, 'list' returns folderFound:false with the mailbox's folder names — ask the user what to do rather than inventing wording. Images embedded in a template are removed from a returned htmlBody." +
-            (readOnly ? '' : " 'save' adds a NEW template, creating the folder at the mailbox root if needed — only after the user has agreed; it never overwrites an existing one (templates are edited in Outlook)."),
+            (readOnly ? '' : " 'save' adds a NEW template, creating the folder at the mailbox root if needed — only after the user has agreed; it never overwrites an existing one. In Outlook a template is edited like any other saved email; Gmail can't edit saved mail, so there, save the new wording and then delete the old template."),
         inputSchema: z.object({
             action: z.enum(templateActions).describe(readOnly
                 ? "'list' = the folder's templates."
@@ -165,8 +175,7 @@ export function registerComposeTools({server, bridge, readOnly, add}: ToolContex
         });
         return text(
             `Template "${subject}" saved to ${result.folderPath || folder_name}`
-            + (result.folderCreated ? ' (folder created)' : '')
-            + '. Edit it in Outlook like any other saved email.',
+            + (result.folderCreated ? ' (folder created).' : '.'),
         );
     })));
 }

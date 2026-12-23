@@ -42,7 +42,9 @@ function searchRow(match: InboxSearchMatch, maxBodyChars: number | null) {
 export function registerInboxTools({server, bridge, add}: ToolContext): void {
     add('get_outlook_accounts', 'read', () => server.registerTool('get_outlook_accounts', {
         title: 'List Outlook accounts',
-        description: 'List the mailboxes (as email addresses) the Outlook profile on this machine can reach. Every other Outlook tool takes one of these as `email_account`.',
+        description:
+            'List the mailboxes these tools reach, as email addresses: those in the Outlook profile on this machine or, where the server is connected to Gmail instead, the Gmail ones signed in to. ' +
+            'Every other Outlook tool takes one of these as `email_account`, and works the same on both unless it says otherwise.',
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, toolHandler(async () => json(await bridge.getOutlookAccounts()))));
@@ -57,7 +59,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             days_back: z.number().int().min(1).max(3650).describe('How many days back to read (default 60)').default(60),
             limit: z.number().int().min(1).max(500).describe('Maximum emails to return, newest first (default 50)').default(50),
             folder: z.string().max(300).describe(
-                "Read ONE folder instead of the Inbox root. Either (a) a folder under the Inbox — a bare name ('Invoices'), a relative path ('Invoices\\2026'), or a folderPath list_outlook_inbox_folders printed; or (b) a well-known folder — 'Sent Items', 'Drafts', 'Deleted Items', 'Junk Email', 'Outbox' — optionally with a path under it ('Deleted Items\\2026'). " +
+                "Read ONE folder instead of the Inbox root. Either (a) a folder under the Inbox — a bare name ('Invoices') or a relative path ('Invoices\\2026'); (b) a folderPath list_outlook_inbox_folders printed, which is the way to a folder beside the Inbox; or (c) a well-known folder — 'Sent Items', 'Drafts', 'Deleted Items', 'Junk Email', 'Outbox' — optionally with a path under it ('Deleted Items\\2026'). " +
                 "⭐ 'Sent Items' is how to answer \"has this already gone out?\". In Sent Items, Outbox and Drafts, `senderName`/`senderEmail` carry the RECIPIENT, since outgoing mail has no meaningful sender of its own. " +
                 "A well-known name wins over a user folder of the same name — reach that one as 'Inbox\\Drafts'. Only the named folder is read, not its subfolders. Each row echoes `folderPath`; an unknown folder fails and lists the folders there are.",
             ).optional(),
@@ -96,7 +98,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
         title: 'Search Outlook mail',
         description:
             "Search an account's Inbox AND every folder under it by subject, date window, attachments and folder — where list_outlook_inbox reads one folder at a time. " +
-            'Use it whenever mail may already be filed into subfolders, or to find every message of a thread wherever it now sits. Sent Items, Drafts, Deleted Items, Junk and the Outbox are never searched. ' +
+            'Use it whenever mail may already be filed into subfolders, or to find every message of a thread wherever it now sits. Sent Items, Drafts, Deleted Items, Junk and the Outbox are never searched, nor is a folder beside the Inbox: read those one at a time with list_outlook_inbox. ' +
             'Returns matches newest first with entryId, storeId, subject, sender, receivedTime, attachment NAMES and folderPath; bodies only when asked for. `count` is how many matched in all.',
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
@@ -105,7 +107,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             subject_regex: z.string().max(500).describe("A regular expression tested against each subject, case-insensitively, for what a glob can't say ('quote|estimate'). Read in Unicode mode, so \\p{L}-style classes work on Windows and macOS alike; keep to syntax JavaScript and .NET share.").optional(),
             exclude_replies: z.boolean().describe('Leave out subjects that start with a reply or forward prefix (RE:, FW:, AW:, 回复:, …). Default false.').default(false),
             with_attachments: z.boolean().describe('Only mail with at least one attachment. Default false.').default(false),
-            folders: z.array(z.string().max(300)).max(100).describe("Search only these folders, by bare name or the folderPath list_outlook_inbox_folders prints, case-insensitively. Matched exactly: naming a folder doesn't bring its subfolders, and the Inbox itself is searched only when named. Omit to search everything.").optional(),
+            folders: z.array(z.string().max(300)).max(100).describe("Search only these folders under the Inbox, by bare name or the folderPath list_outlook_inbox_folders prints, case-insensitively. Matched exactly: naming a folder doesn't bring its subfolders, and the Inbox itself is searched only when named. Omit to search everything.").optional(),
             exclude_folders: z.array(z.string().max(300)).max(100).describe('Folders to leave out, named the same way. Each takes its whole subtree with it.').optional(),
             include_body: z.boolean().describe("Also return each match's plain-text body, capped at max_body_chars. Default false: a search is much faster without.").default(false),
             max_body_chars: z.number().int().min(100).max(20000).describe('include_body only: characters of body per match (default 2000); `bodyTruncated` says when it bit.').default(2000),
@@ -137,7 +139,7 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
         description:
             "Read the email the user has selected, or has open, in Outlook on this machine — for 'this email' or 'the one I have open'. No account or id needed. " +
             "Returns its entryId and storeId (pass both to the other tools to act on it), the folderPath it sits in — whose first segment names its mailbox — subject, sender, receivedTime, attachment NAMES, and the sender's own text with the quoted thread split off. " +
-            'Fails if nothing is selected or the selection is not an email.',
+            'Fails if nothing is selected or the selection is not an email. Outlook only: Gmail cannot say which email is open, so there, ask which one and search for it.',
         inputSchema: z.object({
             max_chars: z.number().int().min(500).max(100000).describe('Cap on the returned body (default 8000); `truncated` and `bodyLength` report when it bit').default(8000),
             include_quoted: z.boolean().describe('Also return the quoted thread below the new text (default false). `quotedLength` reports its size either way.').default(false),
@@ -166,14 +168,17 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
 
     add('list_outlook_inbox_folders', 'read', () => server.registerTool('list_outlook_inbox_folders', {
         title: 'List Outlook folders',
-        description: "List the folders under an account's Inbox, with item counts. Use it to find where mail is filed, and before move_outlook_emails to find — and show the user — the destination.",
+        description:
+            "List an account's mail folders, with item counts: the ones under its Inbox or, with from 'mailbox', every one it has. Use it to find where mail is filed, and before move_outlook_emails to find — and show the user — the destination. " +
+            "A folder missing from the first list may be beside the Inbox, as most Gmail labels are: list again from 'mailbox' before taking it not to exist.",
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
-            max_depth: z.number().int().min(1).max(10).describe('How many levels below the Inbox to list (default 2)').default(2),
+            from: z.enum(['inbox', 'mailbox']).describe("Where to start: 'inbox' (default) = the folders under the Inbox. 'mailbox' = those at the top of the mailbox, the Inbox and Sent Items among them, and the folders under each.").default('inbox'),
+            max_depth: z.number().int().min(1).max(10).describe('How many levels to list from where it starts (default 2)').default(2),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, toolHandler(async ({email_account, max_depth}) => json(
-        await bridge.listInboxFolders(email_account, {maxDepth: max_depth}),
+    }, toolHandler(async ({email_account, from, max_depth}) => json(
+        await bridge.listInboxFolders(email_account, {from, maxDepth: max_depth}),
     ))));
 
     add('move_outlook_emails', 'write', () => server.registerTool('move_outlook_emails', {
@@ -182,11 +187,11 @@ export function registerInboxTools({server, bridge, add}: ToolContext): void {
             "Move emails (by entryId) into a folder of the account — how processed mail gets filed. ⭐ Moving to 'Deleted Items' is also the right way to get an email out of the way: it stays recoverable there, so prefer it to delete_outlook_emails for anything but a draft. " +
             'IMPORTANT: moving someone\'s mail is a visible bulk action — find the destination with list_outlook_inbox_folders, tell the user exactly what would move where, and get their confirmation BEFORE calling. ' +
             'Only the account\'s own mail is moved: an id that resolves to mail in a DIFFERENT mailbox stays where it is and comes back as that email\'s failure. ' +
-            'Moving changes each email\'s entryId, so ids saved earlier are stale afterwards. Returns the resolved folderPath, whether it was created, the count moved, and any per-email failures.',
+            'Moving usually gives an email a new entryId, and leaves the old one stale: `movedEmails` pairs each id you passed with the newEntryId to use from now on (\'\' if Outlook didn\'t say — list the folder for it). Also returns the resolved folderPath, whether it was created, the count moved, and any per-email failures.',
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
             entry_ids: z.array(z.string()).min(1).max(100).describe('entryIds of the emails to move (max 100 per call)'),
-            folder_name: z.string().max(300).describe("Destination: a folder under the Inbox by name ('Invoices') or path ('Invoices\\2026'), or a well-known folder — 'Deleted Items', 'Junk Email', 'Drafts', 'Sent Items' — optionally with a path under it. A well-known name wins over a user folder of the same name; write 'Inbox\\Drafts' for that one."),
+            folder_name: z.string().max(300).describe("Destination: a folder under the Inbox by name ('Invoices') or path ('Invoices\\2026'); a full folderPath, as list_outlook_inbox_folders prints it, which also reaches a folder beside the Inbox ('\\\\me@example.com\\Processed'); or a well-known folder — 'Deleted Items', 'Junk Email', 'Drafts', 'Sent Items' — optionally with a path under it. A well-known name wins over a user folder of the same name; write 'Inbox\\Drafts' for that one."),
             create_if_missing: z.boolean().describe("Create the destination when absent — the whole missing chain, so a nested path is one call (default false). Ask the user first: a mistyped path becomes a real folder instead of an error.").default(false),
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
