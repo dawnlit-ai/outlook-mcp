@@ -19,7 +19,7 @@ export function registerAttachmentTools({server, add, handler}: ToolContext): vo
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async ({entry_id, file_name, store_id}, bridge) => {
-        const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
+        const [saved] = await bridge.saveEmailAttachments({entryId: entry_id, storeId: store_id}, [file_name]);
         return text(saved.path);
     })));
 
@@ -36,7 +36,7 @@ export function registerAttachmentTools({server, add, handler}: ToolContext): vo
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async ({entry_id, file_name, store_id, max_chars}, bridge) => {
-        const saved = await bridge.saveEmailAttachment({entryId: entry_id, storeId: store_id}, file_name);
+        const [saved] = await bridge.saveEmailAttachments({entryId: entry_id, storeId: store_id}, [file_name]);
         const extracted = await extractAttachmentContent(saved.path);
         const about = {file: saved.path, subject: saved.subject, senderEmail: saved.senderEmail};
 

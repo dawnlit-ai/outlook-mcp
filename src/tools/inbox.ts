@@ -2,7 +2,7 @@
 // email's full body, the email selected in Outlook, folder discovery, and
 // filing mail into folders.
 import { z } from 'zod';
-import { type InboxSearchMatch, InvalidRequestError, splitQuotedOriginal } from '@dawnlit/outlook-bridge';
+import { type Email, OutlookError } from '@dawnlit/outlook-bridge';
 import { json } from '../results';
 import type { ToolContext } from './context';
 import { ENTRY_ID, STORE_ID } from './params';
@@ -19,24 +19,42 @@ function subjectRegExp(source: string | undefined): RegExp | undefined {
     try {
         return new RegExp(source, 'iu');
     } catch (error) {
-        throw new InvalidRequestError(`subject_regex is not a valid regular expression: ${(error as Error).message}`);
+        throw new OutlookError('INVALID_REQUEST', `subject_regex is not a valid regular expression: ${(error as Error).message}`);
     }
 }
 
-/** A search match as the tool returns it: the body only when asked for, and capped. */
-function searchRow(match: InboxSearchMatch, maxBodyChars: number | null) {
-    const row = {
-        entryId: match.entryId,
-        storeId: match.storeId,
-        subject: match.subject,
-        senderName: match.senderName,
-        senderEmail: match.senderEmail,
-        receivedTime: match.receivedTime,
-        attachmentNames: match.attachmentNames,
-        folderPath: match.folderPath,
+/** An email's details, and its text in one piece: the sender's own, then the thread it quotes. */
+function inOnePiece({body, quoted, ...about}: Email) {
+    return {about, text: quoted ? `${body}\n\n${quoted}` : body};
+}
+
+/** A listing's row. Its text is called a preview, since nothing in it says that it was cut short. */
+function listingRow(email: Email) {
+    const {about, text} = inOnePiece(email);
+    return {...about, attachmentCount: about.attachmentNames.length, bodyPreview: text};
+}
+
+/** A search match's row: its text only when asked for, and capped. */
+function searchRow(email: Email, maxBodyChars: number | null) {
+    const {about, text} = inOnePiece(email);
+    if (maxBodyChars === null) return about;
+    return {...about, body: text.slice(0, maxBodyChars), bodyTruncated: text.length > maxBodyChars};
+}
+
+/**
+ * One email read whole: the sender's own text, and the thread it quotes only when
+ * asked for, so that a figure from an earlier message isn't taken for this sender's.
+ */
+function wholeEmail({body, quoted, ...about}: Email, maxChars: number, includeQuoted: boolean) {
+    return {
+        ...about,
+        attachmentCount: about.attachmentNames.length,
+        body: body.slice(0, maxChars),
+        truncated: body.length > maxChars,
+        bodyLength: body.length,
+        quotedLength: quoted.length,
+        quotedOriginal: includeQuoted ? quoted.slice(0, maxChars) : '',
     };
-    if (maxBodyChars === null) return row;
-    return {...row, body: match.body.slice(0, maxBodyChars), bodyTruncated: match.body.length > maxBodyChars};
 }
 
 export function registerInboxTools({server, add, handler}: ToolContext): void {
@@ -47,7 +65,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             'Every other Outlook tool takes one of these as `email_account`, and works the same on both unless it says otherwise.',
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async (_args, bridge) => json(await bridge.getOutlookAccounts()))));
+    }, handler(async (_args, bridge) => json(await bridge.getAccounts()))));
 
     add('list_outlook_inbox', 'read', () => server.registerTool('list_outlook_inbox', {
         title: 'List Outlook mail',
@@ -66,14 +84,15 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             preview_chars: z.number().int().min(0).max(5000).describe('Characters of plain-text body preview per email (default 600; 0 skips bodies for a faster listing)').default(600),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({email_account, days_back, limit, folder, preview_chars}, bridge) => json(
-        await bridge.readInboxEmails(email_account, {
+    }, handler(async ({email_account, days_back, limit, folder, preview_chars}, bridge) => {
+        const emails = await bridge.listEmails(email_account, {
             daysBack: days_back,
             limit,
             folder,
             previewChars: preview_chars
-        }),
-    ))));
+        });
+        return json(emails.map(listingRow));
+    })));
 
     add('read_outlook_email_body', 'read', () => server.registerTool('read_outlook_email_body', {
         title: 'Read an Outlook email',
@@ -84,14 +103,11 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             entry_id: ENTRY_ID,
             store_id: STORE_ID,
             max_chars: z.number().int().min(500).max(100000).describe('Cap on the returned body (default 8000); `truncated` and `bodyLength` report when it bit').default(8000),
-            include_quoted: z.boolean().describe('Also return the quoted thread below the reply (default false). `quotedLength` reports its size either way.').default(false),
+            include_quoted: z.boolean().describe('Also return the quoted thread below the reply, held to max_chars as well (default false). `quotedLength` reports its size either way.').default(false),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async ({entry_id, store_id, max_chars, include_quoted}, bridge) => json(
-        await bridge.readEmailBody({entryId: entry_id, storeId: store_id}, {
-            maxChars: max_chars,
-            includeQuoted: include_quoted
-        }),
+        wholeEmail(await bridge.readEmailBody({entryId: entry_id, storeId: store_id}), max_chars, include_quoted),
     ))));
 
     add('search_outlook_inbox', 'read', () => server.registerTool('search_outlook_inbox', {
@@ -125,12 +141,10 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             excludeFolders: args.exclude_folders,
             includeBody: args.include_body,
         });
-        // The walk returns folder by folder; newest first is what a reader expects.
-        const newest = [...matches].sort((a, b) => b.receivedTime.localeCompare(a.receivedTime));
         return json({
             count: matches.length,
             truncated: matches.length > args.limit,
-            matches: newest.slice(0, args.limit).map(match => searchRow(match, args.include_body ? args.max_body_chars : null)),
+            matches: matches.slice(0, args.limit).map(match => searchRow(match, args.include_body ? args.max_body_chars : null)),
         });
     })));
 
@@ -142,29 +156,12 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             'Fails if nothing is selected or the selection is not an email. Outlook only: Gmail cannot say which email is open, so there, ask which one and search for it.',
         inputSchema: z.object({
             max_chars: z.number().int().min(500).max(100000).describe('Cap on the returned body (default 8000); `truncated` and `bodyLength` report when it bit').default(8000),
-            include_quoted: z.boolean().describe('Also return the quoted thread below the new text (default false). `quotedLength` reports its size either way.').default(false),
+            include_quoted: z.boolean().describe('Also return the quoted thread below the new text, held to max_chars as well (default false). `quotedLength` reports its size either way.').default(false),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({max_chars, include_quoted}, bridge) => {
-        const email = await bridge.readSelectedEmail();
-        const {body, quoted, separator} = splitQuotedOriginal(email.body);
-        return json({
-            entryId: email.entryId,
-            storeId: email.storeId,
-            subject: email.subject,
-            senderName: email.senderName,
-            senderEmail: email.senderEmail,
-            receivedTime: email.receivedTime,
-            attachmentNames: email.attachmentNames,
-            folderPath: email.folderPath,
-            body: body.slice(0, max_chars),
-            truncated: body.length > max_chars,
-            bodyLength: body.length,
-            quoteSeparator: separator,
-            quotedLength: quoted.length,
-            quotedOriginal: include_quoted ? quoted.slice(0, max_chars) : '',
-        });
-    })));
+    }, handler(async ({max_chars, include_quoted}, bridge) => json(
+        wholeEmail(await bridge.readSelectedEmail(), max_chars, include_quoted),
+    ))));
 
     add('list_outlook_inbox_folders', 'read', () => server.registerTool('list_outlook_inbox_folders', {
         title: 'List Outlook folders',
@@ -196,6 +193,6 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
     }, handler(async ({email_account, entry_ids, folder_name, create_if_missing}, bridge) => json(
-        await bridge.moveOutlookEmails(email_account, entry_ids, folder_name, {createIfMissing: create_if_missing}),
+        await bridge.moveEmails(email_account, entry_ids, folder_name, {createIfMissing: create_if_missing}),
     ))));
 }

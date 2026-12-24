@@ -43,6 +43,7 @@ export function registerOutlookTools(server: ToolServer, options: OutlookToolsOp
         throw new TypeError(`Unknown Outlook tool(s) to exclude: ${unknown.join(', ')}. Known tools: ${OUTLOOK_TOOL_NAMES.join(', ')}.`);
     }
 
+    const bridge = options.bridge ?? createOutlookBridge();
     const registered: RegisteredOutlookTools = {};
     const context: ToolContext = {
         server,
@@ -51,9 +52,7 @@ export function registerOutlookTools(server: ToolServer, options: OutlookToolsOp
             if (exclude.has(name) || (access === 'write' && context.readOnly)) return;
             registered[name] = register();
         },
-        handler: run => toolHandler((args, call) =>
-            // Made at each call, so that it runs under the process-wide settings as they then are.
-            run(args, stoppedBy(call.mcpReq.signal, options.bridge ?? createOutlookBridge()))),
+        handler: run => toolHandler((args, call) => run(args, stoppedBy(call.mcpReq.signal, bridge))),
     };
 
     registerInboxTools(context);

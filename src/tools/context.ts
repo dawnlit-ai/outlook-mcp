@@ -27,12 +27,12 @@ export type OutlookToolName = typeof OUTLOOK_TOOL_NAMES[number];
 
 export interface OutlookToolsOptions {
     /**
-     * The bridge the tools call. Defaults to Outlook on this machine, under the
-     * process-wide settings; pass `createOutlookBridge({ timeoutMs, tempDir, … })`
-     * to give the tools their own, `createGmailBridge(…)` for Gmail mailboxes, or
-     * any object implementing `OutlookBridge` — a fake in tests, say. A call its
-     * client cancels is stopped through the bridge's `withOptions`: one without
-     * it carries on to the end.
+     * The bridge the tools call. Defaults to Outlook on this machine; pass
+     * `createOutlookBridge({ timeoutMs, tempDir, … })` to give the tools settings
+     * of their own, `createGmailBridge(…)` for Gmail mailboxes, or any object
+     * implementing `OutlookBridge` — a fake in tests, say. A call its client
+     * cancels is stopped through the bridge's `withOptions`: one without it
+     * carries on to the end.
      */
     bridge?: OutlookBridge;
     /**

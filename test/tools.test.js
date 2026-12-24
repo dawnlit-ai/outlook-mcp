@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {registerOutlookTools, OUTLOOK_TOOL_NAMES} = require('../dist/index.js');
-const {NotFoundError, AccountNotFoundError, createGmailBridge} = require('@dawnlit/outlook-bridge');
+const {OutlookError, createGmailBridge} = require('@dawnlit/outlook-bridge');
 const {writeTemp} = require('./support');
 
 /** Records registerTool calls the way McpServer receives them. */
@@ -42,6 +42,17 @@ async function call(server, name, args = {}, signal = new AbortController().sign
     const tool = server.tools.get(name);
     assert.ok(tool, `${name} is registered`);
     return tool.handler(tool.config.inputSchema.parse(args), {mcpReq: {signal}});
+}
+
+/** What a tool that answers in JSON answered. */
+const answerOf = result => JSON.parse(result.content[0].text);
+
+/** An email as the bridge returns it. */
+function email(fields) {
+    return {
+        entryId: 'E', storeId: 'S', folderPath: '\\\\a@b.com\\Inbox', subject: 's', senderName: '', senderEmail: '',
+        receivedTime: '', attachmentNames: [], body: '', quoted: '', ...fields,
+    };
 }
 
 const READ_ONLY_TOOLS = [
@@ -106,32 +117,90 @@ test('exclude leaves tools out, and an unknown name throws instead of registerin
 
 test('list_outlook_inbox maps its arguments onto the bridge, defaults included', async () => {
     const server = recordingServer();
-    const bridge = fakeBridge({readInboxEmails: []});
+    const bridge = fakeBridge({listEmails: []});
     registerOutlookTools(server, {bridge});
     await call(server, 'list_outlook_inbox', {email_account: 'a@b.com', folder: 'Sent Items'});
     assert.deepEqual(bridge.calls.at(-1), {
-        name: 'readInboxEmails',
+        name: 'listEmails',
         args: ['a@b.com', {daysBack: 60, limit: 50, folder: 'Sent Items', previewChars: 600}],
     });
 });
 
+test('list_outlook_inbox previews an email with what it quotes, and never calls that its body', async () => {
+    const server = recordingServer();
+    registerOutlookTools(server, {
+        bridge: fakeBridge({
+            listEmails: [
+                email({body: 'FYI', quoted: 'From: Jo\nSent: Monday\n\nThe rate is $900', attachmentNames: ['a.pdf']}),
+                email({body: 'Thanks'}),
+            ],
+        }),
+    });
+    const [forward, plain] = answerOf(await call(server, 'list_outlook_inbox', {email_account: 'a@b.com'}));
+    assert.equal(forward.bodyPreview, 'FYI\n\nFrom: Jo\nSent: Monday\n\nThe rate is $900', 'a forward says little without it');
+    assert.equal(forward.attachmentCount, 1);
+    assert.equal(plain.bodyPreview, 'Thanks');
+    assert.ok(!('body' in forward) && !('quoted' in forward), 'a listing cuts text short without saying so');
+});
+
+test('read_outlook_email_body holds the text to max_chars, and quotes the thread only when asked', async () => {
+    const server = recordingServer();
+    const bridge = fakeBridge({
+        readEmailBody: email({body: 'x'.repeat(600), quoted: 'y'.repeat(700), attachmentNames: ['a.pdf']}),
+    });
+    registerOutlookTools(server, {bridge});
+    const read = async args => answerOf(await call(server, 'read_outlook_email_body', {
+        entry_id: 'E', store_id: 'S', max_chars: 500, ...args,
+    }));
+    const own = await read({});
+    assert.deepEqual(bridge.calls.at(-1), {name: 'readEmailBody', args: [{entryId: 'E', storeId: 'S'}]});
+    assert.equal(own.body, 'x'.repeat(500));
+    assert.deepEqual([own.truncated, own.bodyLength, own.attachmentCount], [true, 600, 1]);
+    assert.deepEqual([own.quotedLength, own.quotedOriginal], [700, ''], 'its size is told, its text is not');
+    assert.equal((await read({include_quoted: true})).quotedOriginal, 'y'.repeat(500));
+});
+
 test('send_outlook_email merges both attachment parameters and passes bcc', async () => {
     const server = recordingServer();
-    const bridge = fakeBridge({sendOutlookEmail: {draftEntryId: ''}});
+    const bridge = fakeBridge({sendEmail: {draftEntryId: ''}});
     registerOutlookTools(server, {bridge});
     const result = await call(server, 'send_outlook_email', {
         email_account: 'a@b.com', to: 'x@y.com', bcc: 'z@y.com', subject: 's', html_body: 'b',
         attachment_path: '/tmp/one.pdf', attachment_paths: ['/tmp/two.pdf'], open_draft_window: false,
     });
-    const [params] = bridge.calls.at(-1).args;
+    const [account, params] = bridge.calls.at(-1).args;
+    assert.equal(account, 'a@b.com');
     assert.deepEqual(params.attachments, ['/tmp/one.pdf', '/tmp/two.pdf']);
     assert.equal(params.bcc, 'z@y.com');
     assert.equal(result.content[0].text, 'Draft saved to the Drafts folder.', 'no id, no id sentence');
 });
 
+test('an email is sent only when send_immediately says so, and a draft opens unless told not to', async () => {
+    const server = recordingServer();
+    const bridge = fakeBridge({sendEmail: {draftEntryId: ''}, replyToEmail: {draftEntryId: ''}});
+    registerOutlookTools(server, {bridge});
+    for (const [args, as, sent, replied] of [
+        [{}, 'window', 'Draft opened for review.', 'draft opened for review'],
+        [{open_draft_window: false}, 'draft', 'Draft saved to the Drafts folder.', 'draft saved silently to the Drafts folder'],
+        [{send_immediately: true}, 'send', 'Email sent.', 'sent'],
+        [{send_immediately: true, open_draft_window: false}, 'send', 'Email sent.', 'sent'],
+    ]) {
+        const email = await call(server, 'send_outlook_email', {
+            email_account: 'a@b.com', to: 'x@y.com', subject: 's', html_body: 'b', ...args,
+        });
+        assert.equal(bridge.calls.at(-1).args[1].as, as, `a new email with ${JSON.stringify(args)}`);
+        assert.equal(email.content[0].text, sent);
+        const reply = await call(server, 'reply_outlook_email', {
+            email_account: 'a@b.com', entry_id: 'E1', html_body: 'b', ...args,
+        });
+        assert.equal(bridge.calls.at(-1).args[2].as, as, `a reply with ${JSON.stringify(args)}`);
+        assert.equal(answerOf(reply).status, replied);
+    }
+});
+
 test('send_outlook_email reports the id of a draft it saved silently', async () => {
     const server = recordingServer();
-    registerOutlookTools(server, {bridge: fakeBridge({sendOutlookEmail: {draftEntryId: 'D1'}})});
+    registerOutlookTools(server, {bridge: fakeBridge({sendEmail: {draftEntryId: 'D1'}})});
     const result = await call(server, 'send_outlook_email', {
         email_account: 'a@b.com', to: 'x@y.com', subject: 's', html_body: 'b', open_draft_window: false,
     });
@@ -143,7 +212,7 @@ test('send_outlook_email reports the id of a draft it saved silently', async () 
 
 test('send_outlook_email passes a signature name through for the bridge to resolve', async () => {
     const server = recordingServer();
-    const bridge = fakeBridge({sendOutlookEmail: {draftEntryId: ''}});
+    const bridge = fakeBridge({sendEmail: {draftEntryId: ''}});
     registerOutlookTools(server, {bridge});
     await call(server, 'send_outlook_email', {
         email_account: 'a@b.com',
@@ -152,23 +221,17 @@ test('send_outlook_email passes a signature name through for the bridge to resol
         html_body: 'b',
         signature: 'Work'
     });
-    assert.equal(bridge.calls.at(-1).args[0].signatureName, 'Work');
+    assert.equal(bridge.calls.at(-1).args[1].signatureName, 'Work');
 });
 
-function searchMatch(fields) {
-    return {
-        entryId: 'E', storeId: 'S', subject: 's', senderName: '', senderEmail: '', receivedTime: '',
-        body: '', attachmentNames: [], folderPath: '\\\\a@b.com\\Inbox', ...fields,
-    };
-}
-
-test('search_outlook_inbox maps its filter onto the bridge and returns the newest first, without bodies', async () => {
+test('search_outlook_inbox maps its filter onto the bridge and returns the first of its matches, without bodies', async () => {
     const server = recordingServer();
     const bridge = fakeBridge({
+        // Newest first, as the bridge answers.
         searchInboxByFilter: [
-            searchMatch({entryId: 'OLD', receivedTime: '2026-09-01 09:00', body: 'old body'}),
-            searchMatch({entryId: 'NEW', receivedTime: '2026-09-03 09:00', body: 'new body'}),
-            searchMatch({entryId: 'MID', receivedTime: '2026-09-02 09:00', body: 'mid body'}),
+            email({entryId: 'NEW', receivedTime: '2026-09-03 09:00'}),
+            email({entryId: 'MID', receivedTime: '2026-09-02 09:00'}),
+            email({entryId: 'OLD', receivedTime: '2026-09-01 09:00'}),
         ],
     });
     registerOutlookTools(server, {bridge});
@@ -182,16 +245,16 @@ test('search_outlook_inbox maps its filter onto the bridge and returns the newes
     assert.ok(filter.subjectPattern.test('A QUOTE'), 'the regex is case-insensitive');
     assert.deepEqual(filter.includeFolders, ['Clients']);
     assert.equal(filter.includeBody, false);
-    const payload = JSON.parse(result.content[0].text);
+    const payload = answerOf(result);
     assert.equal(payload.count, 3);
     assert.equal(payload.truncated, true);
     assert.deepEqual(payload.matches.map(m => m.entryId), ['NEW', 'MID']);
-    assert.ok(!('body' in payload.matches[0]));
+    assert.ok(!('body' in payload.matches[0]) && !('quoted' in payload.matches[0]));
 });
 
 test('search_outlook_inbox caps bodies when asked for them, and refuses a regex that does not compile', async () => {
     const server = recordingServer();
-    const bridge = fakeBridge({searchInboxByFilter: [searchMatch({body: 'x'.repeat(150)})]});
+    const bridge = fakeBridge({searchInboxByFilter: [email({body: 'x'.repeat(60), quoted: 'y'.repeat(90)})]});
     registerOutlookTools(server, {bridge});
     const result = await call(server, 'search_outlook_inbox', {
         email_account: 'a@b.com',
@@ -199,7 +262,7 @@ test('search_outlook_inbox caps bodies when asked for them, and refuses a regex 
         max_body_chars: 100
     });
     const [match] = JSON.parse(result.content[0].text).matches;
-    assert.equal(match.body.length, 100);
+    assert.equal(match.body, `${'x'.repeat(60)}\n\n${'y'.repeat(38)}`, 'its whole text, the quoted thread too');
     assert.equal(match.bodyTruncated, true);
     const bad = await call(server, 'search_outlook_inbox', {email_account: 'a@b.com', subject_regex: '(unclosed'});
     assert.equal(bad.isError, true);
@@ -220,12 +283,10 @@ test('search_outlook_inbox reads subject_regex in Unicode mode, as .NET reads it
 test('read_selected_outlook_email splits the new text from the quoted thread', async () => {
     const server = recordingServer();
     const bridge = fakeBridge({
-        readSelectedEmail: {
-            entryId: 'E1', storeId: 'S1', subject: 'RE: Offer', senderName: 'Jo', senderEmail: 'jo@x.com',
-            receivedTime: '2026-09-01 10:00', attachmentNames: ['a.pdf'],
-            folderPath: '\\\\team@x.com\\[Gmail]\\Drafts',
-            body: 'Yes, confirmed.\n\n-----Original Message-----\nFrom: us\nCan you confirm?',
-        },
+        readSelectedEmail: email({
+            entryId: 'E1', storeId: 'S1', folderPath: '\\\\team@x.com\\[Gmail]\\Drafts',
+            body: 'Yes, confirmed.', quoted: '-----Original Message-----\nFrom: us\nCan you confirm?',
+        }),
     });
     registerOutlookTools(server, {bridge});
     const payload = JSON.parse((await call(server, 'read_selected_outlook_email')).content[0].text);
@@ -239,28 +300,67 @@ test('read_selected_outlook_email splits the new text from the quoted thread', a
 
 test('outlook_bounces lists without changing anything, cleans only when asked, and reports sends', async () => {
     const server = recordingServer();
-    const bridge = fakeBridge({cleanUndeliverableEmails: {matched: []}, readBounceReport: {sends: []}});
+    const stuck = {entryId: 'B2', subject: 'Undeliverable: s', error: 'no item with that entry id in this account'};
+    const bridge = fakeBridge({
+        listBounces: [{entryId: 'B1'}, {entryId: 'B2'}],
+        deleteEmails: {deleted: 1, emails: [{entryId: 'B1'}], failed: [stuck]},
+        readBounceReport: {sends: []},
+    });
     registerOutlookTools(server, {bridge});
-    await call(server, 'outlook_bounces', {action: 'list', email_account: 'a@b.com'});
-    assert.deepEqual(bridge.calls.at(-1), {
-        name: 'cleanUndeliverableEmails',
-        args: ['a@b.com', {daysBack: 30, dryRun: true}]
+    const run = async args => answerOf(await call(server, 'outlook_bounces', {email_account: 'a@b.com', ...args}));
+
+    const listed = await run({action: 'list'});
+    assert.deepEqual(bridge.calls.splice(0), [{name: 'listBounces', args: ['a@b.com', {daysBack: 30}]}]);
+    assert.deepEqual([listed.dryRun, listed.matchedCount, listed.deletedCount, listed.failed], [true, 2, 0, []]);
+
+    const cleaned = await run({action: 'clean', days_back: 7});
+    assert.deepEqual(bridge.calls.splice(0), [
+        {name: 'listBounces', args: ['a@b.com', {daysBack: 7}]},
+        {name: 'deleteEmails', args: ['a@b.com', ['B1', 'B2'], {allowProtected: true}]},
+    ], 'exactly the ones listed go');
+    assert.deepEqual([cleaned.dryRun, cleaned.matchedCount, cleaned.deletedCount, cleaned.failed], [false, 2, 1, [stuck]]);
+
+    await run({action: 'report'});
+    assert.deepEqual(bridge.calls, [{name: 'readBounceReport', args: ['a@b.com', {daysBack: 30}]}]);
+});
+
+test('delete_outlook_emails needs the ids it deletes, and hands on what it is allowed', async () => {
+    const server = recordingServer();
+    const bridge = fakeBridge({
+        deleteEmails: {deleted: 0, emails: [{entryId: 'E1', subject: 's', folderPath: 'f'}], failed: []},
     });
-    await call(server, 'outlook_bounces', {action: 'clean', email_account: 'a@b.com', days_back: 7});
-    assert.deepEqual(bridge.calls.at(-1), {
-        name: 'cleanUndeliverableEmails',
-        args: ['a@b.com', {daysBack: 7, dryRun: false}]
+    registerOutlookTools(server, {bridge});
+    const {inputSchema} = server.tools.get('delete_outlook_emails').config;
+    assert.throws(() => inputSchema.parse({email_account: 'a@b.com'}));
+    assert.throws(() => inputSchema.parse({email_account: 'a@b.com', entry_ids: []}));
+    const args = {email_account: 'a@b.com', entry_ids: ['E1']};
+    const tried = answerOf(await call(server, 'delete_outlook_emails', {...args, dry_run: true}));
+    assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', ['E1'], {allowProtected: false, dryRun: true}]);
+    assert.deepEqual(tried.emails, [{entryId: 'E1', subject: 's', folderPath: 'f'}]);
+    assert.match(tried.note, /nothing was deleted/);
+    await call(server, 'delete_outlook_emails', {...args, allow_protected: true});
+    assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', ['E1'], {allowProtected: true, dryRun: false}]);
+});
+
+test('send_all_drafts sends every draft there is, not only as many as a listing shows', async () => {
+    const server = recordingServer();
+    const drafts = Array.from({length: 150}, (_, i) => ({entryId: `D${i}`}));
+    const bridge = fakeBridge({
+        listDrafts: (_account, {limit}) => ({drafts: drafts.slice(0, limit)}),
+        sendDrafts: (_account, ids) => ({sent: ids.length, failed: []}),
     });
-    await call(server, 'outlook_bounces', {action: 'report', email_account: 'a@b.com'});
-    assert.deepEqual(bridge.calls.at(-1), {name: 'readBounceReport', args: ['a@b.com', {daysBack: 30}]});
+    registerOutlookTools(server, {bridge});
+    const result = await call(server, 'send_all_drafts', {email_account: 'a@b.com'});
+    assert.deepEqual(bridge.calls.at(-1), {name: 'sendDrafts', args: ['a@b.com', drafts.map(draft => draft.entryId)]});
+    assert.deepEqual(answerOf(result), {sent: 150, failed: []});
 });
 
 test('a bridge failure comes back as an error result carrying its code', async () => {
     const server = recordingServer();
     registerOutlookTools(server, {
         bridge: fakeBridge({
-            readInboxEmails: () => {
-                throw new AccountNotFoundError('nobody@x.com');
+            listEmails: () => {
+                throw new OutlookError('ACCOUNT_NOT_FOUND', 'No mailbox matches nobody@x.com.', {account: 'nobody@x.com'});
             }
         }),
     });
@@ -273,7 +373,7 @@ test('an action missing its ids fails as INVALID_REQUEST without reaching the br
     const server = recordingServer();
     const bridge = fakeBridge();
     registerOutlookTools(server, {bridge});
-    for (const [name, action] of [['outlook_drafts', 'delete'], ['outlook_drafts', 'send'], ['delete_outlook_emails', 'delete']]) {
+    for (const [name, action] of [['outlook_drafts', 'delete'], ['outlook_drafts', 'send']]) {
         const result = await call(server, name, {action, email_account: 'a@b.com'});
         assert.equal(result.isError, true, `${name} ${action}`);
         assert.match(result.content[0].text, /^\[INVALID_REQUEST\] .*entry_ids/);
@@ -284,15 +384,15 @@ test('an action missing its ids fails as INVALID_REQUEST without reaching the br
 test('reply_outlook_email reports the id of a reply it saved silently', async () => {
     const server = recordingServer();
     const bridge = fakeBridge({
-        replyOutlookEmail: {to: 'jo@x.com', subject: 'RE: Offer', repliedToSender: 'jo@x.com', draftEntryId: 'D1'},
+        replyToEmail: {to: 'jo@x.com', subject: 'RE: Offer', repliedToSender: 'jo@x.com', draftEntryId: 'D1'},
     });
     registerOutlookTools(server, {bridge});
     const result = await call(server, 'reply_outlook_email', {
-        email_account: 'a@b.com', entry_id: 'E1', html_body: 'b', open_draft_window: false,
+        email_account: 'a@b.com', entry_id: 'E1', store_id: 'S1', html_body: 'b', open_draft_window: false,
     });
-    const [params] = bridge.calls.at(-1).args;
-    assert.equal(params.sendImmediately, false);
-    assert.equal(params.openDraftWindow, false);
+    const [account, replyTo, params] = bridge.calls.at(-1).args;
+    assert.deepEqual([account, replyTo], ['a@b.com', {entryId: 'E1', storeId: 'S1'}]);
+    assert.equal(params.as, 'draft');
     const payload = JSON.parse(result.content[0].text);
     assert.equal(payload.draftEntryId, 'D1', 'the id outlook_drafts takes');
     assert.equal(payload.status, 'draft saved silently to the Drafts folder');
@@ -310,14 +410,14 @@ test('read_outlook_attachment returns an image as an image block beside its meta
     const file = writeTemp('scan.png', 'png bytes');
     const server = recordingServer();
     const bridge = fakeBridge({
-        saveEmailAttachment: {
+        saveEmailAttachments: [{
             path: file,
             fileName: 'scan.png',
             subject: 'Scan',
             senderName: '',
             senderEmail: 's@x.com',
             receivedTime: ''
-        },
+        }],
     });
     registerOutlookTools(server, {bridge});
     const result = await call(server, 'read_outlook_attachment', {
@@ -325,7 +425,7 @@ test('read_outlook_attachment returns an image as an image block beside its meta
         store_id: 'S1',
         file_name: 'scan.png'
     });
-    assert.deepEqual(bridge.calls.at(-1).args, [{entryId: 'E1', storeId: 'S1'}, 'scan.png']);
+    assert.deepEqual(bridge.calls.at(-1).args, [{entryId: 'E1', storeId: 'S1'}, ['scan.png']]);
     assert.equal(result.content.length, 2);
     assert.equal(JSON.parse(result.content[0].text).senderEmail, 's@x.com');
     assert.deepEqual(result.content[1], {
@@ -339,8 +439,8 @@ test('read_outlook_attachment reports a missing attachment by code', async () =>
     const server = recordingServer();
     registerOutlookTools(server, {
         bridge: fakeBridge({
-            saveEmailAttachment: () => {
-                throw new NotFoundError('attachment', "Attachment 'x.pdf' not found.");
+            saveEmailAttachments: () => {
+                throw new OutlookError('NOT_FOUND', "Attachment 'x.pdf' not found.", {kind: 'attachment'});
             }
         }),
     });
@@ -383,7 +483,7 @@ test('a call is stopped by its client or by the signal its host gave the bridge,
             options: {signal: host.signal},
             withOptions: ({signal}) => {
                 signals.push(signal);
-                return {getOutlookAccounts: async () => ['a@b.com']};
+                return {getAccounts: async () => ['a@b.com']};
             },
         },
     });
@@ -409,7 +509,7 @@ test('list_outlook_inbox_folders lists under the Inbox, or the whole mailbox whe
 test('list_outlook_signatures says which to use: the sending address\'s own where they are named by address', async () => {
     const noteFor = async names => {
         const server = recordingServer();
-        registerOutlookTools(server, {bridge: fakeBridge({listOutlookSignatures: names})});
+        registerOutlookTools(server, {bridge: fakeBridge({listSignatures: names})});
         return JSON.parse((await call(server, 'list_outlook_signatures')).content[0].text).note;
     };
     assert.match(await noteFor([]), /^No signatures found/);

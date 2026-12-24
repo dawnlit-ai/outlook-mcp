@@ -1,9 +1,12 @@
 // What's staged in the Drafts folder: listing it, retracting or sending chosen
 // drafts, and sending everything at once.
 import { z } from 'zod';
-import { InvalidRequestError } from '@dawnlit/outlook-bridge';
+import { OutlookError } from '@dawnlit/outlook-bridge';
 import { json } from '../results';
 import type { ToolContext } from './context';
+
+/** A limit past any Drafts folder's size, for listing all there is. */
+const EVERY_DRAFT = 100_000;
 
 export function registerDraftTools({server, readOnly, add, handler}: ToolContext): void {
     const actions = readOnly ? (['list'] as const) : (['list', 'delete', 'send'] as const);
@@ -32,16 +35,16 @@ export function registerDraftTools({server, readOnly, add, handler}: ToolContext
             : {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
     }, handler(async ({action, email_account, entry_ids, limit, preview_chars}, bridge) => {
         if (action === 'list') {
-            return json(await bridge.listOutlookDrafts(email_account, {limit, previewChars: preview_chars}));
+            return json(await bridge.listDrafts(email_account, {limit, previewChars: preview_chars}));
         }
         if (!entry_ids || entry_ids.length === 0) {
-            throw new InvalidRequestError(`action '${action}' needs \`entry_ids\` — list the drafts first and pass the ids you mean.`);
+            throw new OutlookError('INVALID_REQUEST', `action '${action}' needs \`entry_ids\` — list the drafts first and pass the ids you mean.`);
         }
         if (action === 'send') {
             return json(await bridge.sendDrafts(email_account, entry_ids));
         }
         return json({
-            ...await bridge.deleteOutlookDrafts(email_account, entry_ids),
+            ...await bridge.deleteDrafts(email_account, entry_ids),
             note: "Deleted drafts are in the Deleted Items folder, recoverable from there.",
         });
     })));
@@ -56,5 +59,8 @@ export function registerDraftTools({server, readOnly, add, handler}: ToolContext
             email_account: z.string().describe('Outlook email account address whose drafts to send'),
         }),
         annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
-    }, handler(async ({email_account}, bridge) => json(await bridge.sendAllDrafts(email_account)))));
+    }, handler(async ({email_account}, bridge) => {
+        const {drafts} = await bridge.listDrafts(email_account, {limit: EVERY_DRAFT, previewChars: 0});
+        return json(await bridge.sendDrafts(email_account, drafts.map(draft => draft.entryId)));
+    })));
 }

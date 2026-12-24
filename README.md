@@ -20,7 +20,7 @@ If your own code imports the bridge — to pass a configured `bridge`, as under 
 yourself, at a version this package accepts:
 
 ```bash
-npm install @dawnlit/outlook-bridge@^2.6
+npm install @dawnlit/outlook-bridge@^3.0
 ```
 
 npm's hoisting would find it anyway, but pnpm and Yarn Plug'n'Play refuse to import a package you haven't declared.
@@ -70,10 +70,9 @@ registerOutlookTools(server, {
 });
 ```
 
-They keep their names, and labels appear as folders. Two things need Outlook itself, and fail on Gmail with
-`[NOT_IMPLEMENTED]`: `read_selected_outlook_email`, which you can leave out with `exclude`, and the
-`purge_deleted_items` action of `delete_outlook_emails`. Both are registered all the same, since a bridge can switch
-between the two while the server runs; their descriptions tell the model.
+They keep their names, and labels appear as folders. One needs Outlook itself, and fails on Gmail with
+`[NOT_IMPLEMENTED]`: `read_selected_outlook_email`, which you can leave out with `exclude`. It is registered all the
+same, since a bridge can switch between the two while the server runs; its description tells the model.
 
 ### Cancelled calls
 
@@ -102,7 +101,7 @@ working beside it. A bridge without `withOptions`, such as a fake, runs each cal
 | `reply_outlook_email`         | write        | A threaded reply, from HTML or a template (section, placeholders, signature); a silent draft reports its id.         |
 | `send_outlook_email`          | write        | A new email: to/cc/bcc, attachments, a signature, sent or staged as a draft (a silent draft reports its id).         |
 | `send_all_drafts`             | write        | Send every draft of an account.                                                                                      |
-| `delete_outlook_emails`       | write        | Delete mail by id (dry-run first; received and sent mail refused by default), or purge Deleted Items (not on Gmail). |
+| `delete_outlook_emails`       | write        | Delete mail by id, into Deleted Items (dry-run first; received and sent mail refused by default).                    |
 
 With `readOnly`, the write tools aren't registered, `outlook_templates` and `outlook_drafts` offer only `list`, and
 `outlook_bounces` only `list` and `report`.

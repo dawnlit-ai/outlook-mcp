@@ -1,7 +1,7 @@
 // Composing mail: replying (including from mailbox-stored templates), fresh
 // sends, signature discovery, and the template emails themselves.
 import { z } from 'zod';
-import { InvalidRequestError } from '@dawnlit/outlook-bridge';
+import { type ComposeAs, OutlookError } from '@dawnlit/outlook-bridge';
 import { json, text } from '../results';
 import type { ToolContext } from './context';
 
@@ -9,17 +9,28 @@ import type { ToolContext } from './context';
 const TEMPLATE_MECHANICS =
     'A template serving several kinds of reply holds each variant between [[SECTION]] ... [[/SECTION]] markers around one shared greeting and closing, with {{PLACEHOLDER}} where text is filled in (and {{SIGNATURE}} for a signature). reply_outlook_email resolves all of that itself.';
 
-/** What happened to a reply, as `status` has always reported it. */
-function replyStatus(sendImmediately: boolean, openDraftWindow: boolean): string {
-    if (sendImmediately) return 'sent';
-    return openDraftWindow ? 'draft opened for review' : 'draft saved silently to the Drafts folder';
+/** What is to become of an email, from the two arguments that say so. Only a draft has a window to open. */
+function composeAs({send_immediately, open_draft_window}: {
+    send_immediately: boolean;
+    open_draft_window: boolean
+}): ComposeAs {
+    if (send_immediately) return 'send';
+    return open_draft_window ? 'window' : 'draft';
 }
 
+/** What happened to a reply, as `status` has always reported it. */
+const REPLY_STATUS: Record<ComposeAs, string> = {
+    send: 'sent',
+    window: 'draft opened for review',
+    draft: 'draft saved silently to the Drafts folder',
+};
+
 /** What happened to a new email, as the tool has always reported it. */
-function sendStatus(sendImmediately: boolean, openDraftWindow: boolean): string {
-    if (sendImmediately) return 'Email sent.';
-    return openDraftWindow ? 'Draft opened for review.' : 'Draft saved to the Drafts folder.';
-}
+const SEND_STATUS: Record<ComposeAs, string> = {
+    send: 'Email sent.',
+    window: 'Draft opened for review.',
+    draft: 'Draft saved to the Drafts folder.',
+};
 
 /**
  * Which of the signatures there are to sign with. Gmail's are named by the address each
@@ -60,22 +71,22 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
     }, handler(async (args, bridge) => {
         if (!args.html_body && !args.template_subject) {
-            throw new InvalidRequestError('Provide either html_body or template_subject.');
+            throw new OutlookError('INVALID_REQUEST', 'Provide either html_body or template_subject.');
         }
-        const result = await bridge.replyOutlookEmail({
-            emailAccount: args.email_account,
+        const as = composeAs(args);
+        const result = await bridge.replyToEmail(args.email_account, {
             entryId: args.entry_id,
-            storeId: args.store_id,
+            storeId: args.store_id
+        }, {
             htmlBody: args.html_body,
             templateSubject: args.template_subject,
             templateFolder: args.template_folder,
             templateSection: args.template_section,
             templatePlaceholders: args.template_placeholders,
             signatureName: args.signature,
-            sendImmediately: args.send_immediately,
-            openDraftWindow: args.open_draft_window,
+            as,
         });
-        return json({...result, status: replyStatus(args.send_immediately, args.open_draft_window)});
+        return json({...result, status: REPLY_STATUS[as]});
     })));
 
     add('send_outlook_email', 'write', () => server.registerTool('send_outlook_email', {
@@ -100,8 +111,8 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
     }, handler(async (args, bridge) => {
-        const {draftEntryId} = await bridge.sendOutlookEmail({
-            emailAccount: args.email_account,
+        const as = composeAs(args);
+        const {draftEntryId} = await bridge.sendEmail(args.email_account, {
             to: args.to,
             cc: args.cc,
             bcc: args.bcc,
@@ -109,14 +120,12 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
             htmlBody: args.html_body,
             attachments: [...(args.attachment_path ? [args.attachment_path] : []), ...(args.attachment_paths ?? [])],
             signatureName: args.signature,
-            sendImmediately: args.send_immediately,
-            openDraftWindow: args.open_draft_window,
+            as,
         });
-        const status = sendStatus(args.send_immediately, args.open_draft_window);
         // '' when the email was sent or opened in a window, which files nothing yet.
         return text(draftEntryId
-            ? `${status} Its entryId is ${draftEntryId} — pass it to outlook_drafts to send or delete exactly this draft.`
-            : status);
+            ? `${SEND_STATUS[as]} Its entryId is ${draftEntryId} — pass it to outlook_drafts to send or delete exactly this draft.`
+            : SEND_STATUS[as]);
     })));
 
     add('list_outlook_signatures', 'read', () => server.registerTool('list_outlook_signatures', {
@@ -129,7 +138,7 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
         inputSchema: z.object({}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async (_args, bridge) => {
-        const names = await bridge.listOutlookSignatures();
+        const names = await bridge.listSignatures();
         return json({signatures: names, count: names.length, note: signatureNote(names)});
     })));
 
@@ -166,8 +175,8 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
                 includeBody: include_body
             }));
         }
-        if (!subject) throw new InvalidRequestError("action 'save' needs a `subject` — it names the template.");
-        if (!html_body) throw new InvalidRequestError("action 'save' needs `html_body`.");
+        if (!subject) throw new OutlookError('INVALID_REQUEST', "action 'save' needs a `subject` — it names the template.");
+        if (!html_body) throw new OutlookError('INVALID_REQUEST', "action 'save' needs `html_body`.");
         const result = await bridge.saveTemplateEmail(email_account, {
             subject,
             htmlBody: html_body,

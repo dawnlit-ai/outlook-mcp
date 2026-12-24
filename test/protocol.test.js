@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {McpServer, InMemoryTransport, LATEST_PROTOCOL_VERSION} = require('@modelcontextprotocol/server');
-const {AccountNotFoundError} = require('@dawnlit/outlook-bridge');
+const {OutlookError} = require('@dawnlit/outlook-bridge');
 const {registerOutlookTools} = require('../dist/index.js');
 
 /** A connected server and a function to send it requests. */
@@ -42,9 +42,16 @@ async function connect(options) {
 }
 
 const bridge = {
-    readInboxEmails: async (account, options) => [{entryId: 'E1', account, options}],
-    getOutlookAccounts: async () => {
-        throw new AccountNotFoundError('nobody@example.com');
+    listEmails: async (account, options) => [{
+        entryId: 'E1',
+        attachmentNames: [],
+        body: '',
+        quoted: '',
+        account,
+        options
+    }],
+    getAccounts: async () => {
+        throw new OutlookError('ACCOUNT_NOT_FOUND', 'No mailbox matches nobody@example.com.');
     },
 };
 
@@ -107,7 +114,7 @@ test('a client that cancels a call stops what the call is doing', {timeout: 10_0
     const {request, cancel, close} = await connect({
         bridge: {
             withOptions: ({signal}) => ({
-                sendAllDrafts: () => {
+                listDrafts: () => {
                     signal.addEventListener('abort', stopped.resolve);
                     started.resolve();
                     return stopped.promise;

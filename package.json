@@ -49,7 +49,7 @@
     "prepare": "npm run build"
   },
   "dependencies": {
-    "@dawnlit/outlook-bridge": "^2.6.0",
+    "@dawnlit/outlook-bridge": "^3.0.0",
     "pdf-parse": "^2.4.5"
   },
   "peerDependencies": {

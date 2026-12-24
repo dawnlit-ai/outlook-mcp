@@ -31,9 +31,19 @@ export function registerBounceTools({server, readOnly, add, handler}: ToolContex
             return json(await bridge.readBounceReport(email_account, {daysBack: days_back}));
         }
         const clean = action === 'clean';
-        const result = await bridge.cleanUndeliverableEmails(email_account, {daysBack: days_back, dryRun: !clean});
+        const matched = await bridge.listBounces(email_account, {daysBack: days_back});
+        // Bounce-backs are received mail, in the Inbox, so deleting them has to be allowed.
+        const {deleted, failed} = clean
+            ? await bridge.deleteEmails(email_account, matched.map(bounce => bounce.entryId), {allowProtected: true})
+            : {deleted: 0, failed: []};
         return json({
-            ...result,
+            account: email_account,
+            scannedDays: days_back,
+            dryRun: !clean,
+            matchedCount: matched.length,
+            deletedCount: deleted,
+            matched,
+            failed,
             note: clean
                 ? 'Deleted into Deleted Items, recoverable from there until purged.'
                 : "Nothing was changed. 'clean' would delete exactly these into Deleted Items.",
