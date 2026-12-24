@@ -50,7 +50,7 @@ const tools = registerOutlookTools(server, {
     readOnly: true,
     // Leave specific tools out (an unknown name throws).
     exclude: ['read_outlook_attachment'],
-    // Give the tools their own timeouts, temp directory or cancellation — or a fake in tests.
+    // Give the tools a timeout or cancellation of their own — or a fake in tests.
     bridge: createOutlookBridge({ timeoutMs: 120_000 }),
 });
 
@@ -59,15 +59,15 @@ tools.list_outlook_inbox?.disable(); // each registered tool is the SDK's handle
 
 ### Gmail
 
-The tools work on Gmail mailboxes too, with no Outlook installed. Give them the bridge's Gmail side, which takes the
-mailboxes signed in to and a token for each ([how to sign in](https://github.com/dawnlit-ai/outlook-bridge#gmail)):
+The tools work on Gmail mailboxes too, with no Outlook installed. Give them the bridge's Gmail side
+([what it takes](https://github.com/dawnlit-ai/outlook-bridge#gmail)). Signing in is your app's to do, as no tool does:
 
 ```ts
 import { createGmailBridge } from '@dawnlit/outlook-bridge';
 
-registerOutlookTools(server, {
-    bridge: createGmailBridge({ accounts, accessToken, open }),
-});
+const gmail = createGmailBridge({ appName: 'My app', client: () => client, store, open: openInBrowser });
+await gmail.signIn(); // once for each mailbox: `store` keeps it
+registerOutlookTools(server, { bridge: gmail });
 ```
 
 They keep their names, and labels appear as folders. One needs Outlook itself, and fails on Gmail with
@@ -78,8 +78,8 @@ same, since a bridge can switch between the two while the server runs; its descr
 
 When a client cancels a call, or gives up waiting for one and says so, the call stops: nothing more is read, sent or
 moved. What it had already done stays done, so before repeating a cancelled batch, look at what is left — with
-`outlook_drafts`, say. This goes through the bridge's `withOptions`, and a `signal` you gave the bridge yourself goes on
-working beside it. A bridge without `withOptions`, such as a fake, runs each call to its end.
+`outlook_drafts`, say. A `signal` you gave the bridge yourself goes on working beside it. This goes through the bridge's
+`withOptions`, so a fake of your own needs one as well, which can give back the fake itself.
 
 ## Tools
 
@@ -87,7 +87,7 @@ working beside it. A bridge without `withOptions`, such as a fake, runs each cal
 |-------------------------------|--------------|----------------------------------------------------------------------------------------------------------------------|
 | `get_outlook_accounts`        | read         | The mailboxes the tools can reach.                                                                                   |
 | `list_outlook_inbox`          | read         | Recent mail from the Inbox root or one folder (including Sent Items, Drafts, …), with previews and attachment names. |
-| `search_outlook_inbox`        | read         | The Inbox and every folder under it, by subject glob or regex, date window, attachments and folder.                  |
+| `search_outlook_inbox`        | read         | The Inbox and every folder under it, by subject glob, date window, attachments and folder.                           |
 | `read_outlook_email_body`     | read         | One email's plain-text body, split from the quoted thread.                                                           |
 | `read_selected_outlook_email` | read         | The email selected or open in Outlook (not Gmail), with its ids, its folder, and its body less the quoted thread.    |
 | `list_outlook_inbox_folders`  | read         | The folders under the Inbox, or every folder in the mailbox, with item counts.                                       |
@@ -101,7 +101,7 @@ working beside it. A bridge without `withOptions`, such as a fake, runs each cal
 | `reply_outlook_email`         | write        | A threaded reply, from HTML or a template (section, placeholders, signature); a silent draft reports its id.         |
 | `send_outlook_email`          | write        | A new email: to/cc/bcc, attachments, a signature, sent or staged as a draft (a silent draft reports its id).         |
 | `send_all_drafts`             | write        | Send every draft of an account.                                                                                      |
-| `delete_outlook_emails`       | write        | Delete mail by id, into Deleted Items (dry-run first; received and sent mail refused by default).                    |
+| `delete_outlook_emails`       | write        | Delete mail by id, into Deleted Items (dry-run first).                                                               |
 
 With `readOnly`, the write tools aren't registered, `outlook_templates` and `outlook_drafts` offer only `list`, and
 `outlook_bounces` only `list` and `report`.

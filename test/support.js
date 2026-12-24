@@ -3,6 +3,29 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const {createGmailBridge} = require('@dawnlit/outlook-bridge');
+
+/** Gmail's own bridge, signed in to `email`. A test that calls it stands in for Google in `fetch`. */
+function gmailBridge(email) {
+    const record = {
+        id: '1',
+        refreshToken: 'refresh',
+        clientId: 'c',
+        email,
+        scope: 'https://www.googleapis.com/auth/gmail.modify'
+    };
+    return createGmailBridge({
+        appName: 'test',
+        client: () => ({clientId: 'c', clientSecret: ''}),
+        store: {
+            load: () => [record], save() {
+            }, remove() {
+            }
+        },
+        open() {
+        },
+    });
+}
 
 /** Every directory `tempPath` made, removed when the test process exits. */
 const scratchDirs = [];
@@ -106,4 +129,4 @@ function xlsxBytes(sheets, {strings = '', styles = '', date1904 = false} = {}) {
     });
 }
 
-module.exports = {tempPath, writeTemp, pdfBytes, zipBytes, xlsxBytes};
+module.exports = {gmailBridge, tempPath, writeTemp, pdfBytes, zipBytes, xlsxBytes};

@@ -2,36 +2,22 @@
 // email's full body, the email selected in Outlook, folder discovery, and
 // filing mail into folders.
 import { z } from 'zod';
-import { type Email, OutlookError } from '@dawnlit/outlook-bridge';
+import type { Email } from '@dawnlit/outlook-bridge';
 import { json } from '../results';
 import type { ToolContext } from './context';
-import { ENTRY_ID, STORE_ID } from './params';
+import { bodyPreview, ENTRY_ID, STORE_ID } from './params';
 
 const EMAIL_ACCOUNT = z.string().describe('Outlook email account address (from get_outlook_accounts)');
-
-/**
- * A subject regex from a tool argument: case-insensitive, and INVALID_REQUEST when it doesn't compile.
- * Unicode mode, because .NET reads `\p{L}` as a letter class with no flag at all, and JavaScript only
- * with `u` — which the bridge keeps on macOS since 2.1 — so the pattern means the same on both.
- */
-function subjectRegExp(source: string | undefined): RegExp | undefined {
-    if (!source) return undefined;
-    try {
-        return new RegExp(source, 'iu');
-    } catch (error) {
-        throw new OutlookError('INVALID_REQUEST', `subject_regex is not a valid regular expression: ${(error as Error).message}`);
-    }
-}
 
 /** An email's details, and its text in one piece: the sender's own, then the thread it quotes. */
 function inOnePiece({body, quoted, ...about}: Email) {
     return {about, text: quoted ? `${body}\n\n${quoted}` : body};
 }
 
-/** A listing's row. Its text is called a preview, since nothing in it says that it was cut short. */
-function listingRow(email: Email) {
+/** A listing's row. */
+function listingRow(email: Email, previewChars: number) {
     const {about, text} = inOnePiece(email);
-    return {...about, attachmentCount: about.attachmentNames.length, bodyPreview: text};
+    return {...about, attachmentCount: about.attachmentNames.length, ...bodyPreview(text, previewChars)};
 }
 
 /** A search match's row: its text only when asked for, and capped. */
@@ -70,7 +56,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
     add('list_outlook_inbox', 'read', () => server.registerTool('list_outlook_inbox', {
         title: 'List Outlook mail',
         description:
-            'List recent emails from an Outlook mailbox, newest first: metadata, a short body preview, and attachment NAMES (nothing is downloaded — use read_outlook_attachment or save_outlook_attachment for those). ' +
+            'List recent emails from an Outlook mailbox, newest first: metadata, the start of the body, and attachment NAMES (nothing is downloaded — use read_outlook_attachment or save_outlook_attachment for those). ' +
             'By default it reads the Inbox ROOT only: mail already filed into a subfolder is invisible until you pass `folder`.',
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
@@ -81,7 +67,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
                 "⭐ 'Sent Items' is how to answer \"has this already gone out?\". In Sent Items, Outbox and Drafts, `senderName`/`senderEmail` carry the RECIPIENT, since outgoing mail has no meaningful sender of its own. " +
                 "A well-known name wins over a user folder of the same name — reach that one as 'Inbox\\Drafts'. Only the named folder is read, not its subfolders. Each row echoes `folderPath`; an unknown folder fails and lists the folders there are.",
             ).optional(),
-            preview_chars: z.number().int().min(0).max(5000).describe('Characters of plain-text body preview per email (default 600; 0 skips bodies for a faster listing)').default(600),
+            preview_chars: z.number().int().min(0).max(5000).describe('Characters of plain-text body preview per email (default 600; 0 skips bodies for a faster listing). `bodyTruncated` says when there is more: read_outlook_email_body gives it.').default(600),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async ({email_account, days_back, limit, folder, preview_chars}, bridge) => {
@@ -89,9 +75,9 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             daysBack: days_back,
             limit,
             folder,
-            previewChars: preview_chars
+            includeBody: preview_chars > 0,
         });
-        return json(emails.map(listingRow));
+        return json(emails.map(email => listingRow(email, preview_chars)));
     })));
 
     add('read_outlook_email_body', 'read', () => server.registerTool('read_outlook_email_body', {
@@ -107,7 +93,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async ({entry_id, store_id, max_chars, include_quoted}, bridge) => json(
-        wholeEmail(await bridge.readEmailBody({entryId: entry_id, storeId: store_id}), max_chars, include_quoted),
+        wholeEmail(await bridge.readEmail({entryId: entry_id, storeId: store_id}), max_chars, include_quoted),
     ))));
 
     add('search_outlook_inbox', 'read', () => server.registerTool('search_outlook_inbox', {
@@ -120,27 +106,21 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             email_account: EMAIL_ACCOUNT,
             days_back: z.number().int().min(1).max(3650).describe('How many days back to search (default 60). The whole tree is walked, so a wide window on a big mailbox is slow.').default(60),
             subject: z.string().max(300).describe("Subject glob, case-insensitive: `*` matches any run and `?` one character, so '*invoice*' is any subject containing it. Without a `*` the whole subject has to match.").optional(),
-            subject_regex: z.string().max(500).describe("A regular expression tested against each subject, case-insensitively, for what a glob can't say ('quote|estimate'). Read in Unicode mode, so \\p{L}-style classes work on Windows and macOS alike; keep to syntax JavaScript and .NET share.").optional(),
-            exclude_replies: z.boolean().describe('Leave out subjects that start with a reply or forward prefix (RE:, FW:, AW:, 回复:, …). Default false.').default(false),
             with_attachments: z.boolean().describe('Only mail with at least one attachment. Default false.').default(false),
             folders: z.array(z.string().max(300)).max(100).describe("Search only these folders under the Inbox, by bare name or the folderPath list_outlook_inbox_folders prints, case-insensitively. Matched exactly: naming a folder doesn't bring its subfolders, and the Inbox itself is searched only when named. Omit to search everything.").optional(),
-            exclude_folders: z.array(z.string().max(300)).max(100).describe('Folders to leave out, named the same way. Each takes its whole subtree with it.').optional(),
             include_body: z.boolean().describe("Also return each match's plain-text body, capped at max_body_chars. Default false: a search is much faster without.").default(false),
             max_body_chars: z.number().int().min(100).max(20000).describe('include_body only: characters of body per match (default 2000); `bodyTruncated` says when it bit.').default(2000),
             limit: z.number().int().min(1).max(500).describe('Maximum matches returned, newest first (default 50).').default(50),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
     }, handler(async (args, bridge) => {
-        const matches = await bridge.searchInboxByFilter(args.email_account, {
+        const found = await bridge.searchInbox(args.email_account, {
             daysBack: args.days_back,
             subjectLike: args.subject,
-            subjectPattern: subjectRegExp(args.subject_regex),
-            excludeReplies: args.exclude_replies,
-            requireAttachment: args.with_attachments,
             includeFolders: args.folders,
-            excludeFolders: args.exclude_folders,
             includeBody: args.include_body,
         });
+        const matches = args.with_attachments ? found.filter(email => email.attachmentNames.length > 0) : found;
         return json({
             count: matches.length,
             truncated: matches.length > args.limit,
@@ -171,12 +151,9 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
             from: z.enum(['inbox', 'mailbox']).describe("Where to start: 'inbox' (default) = the folders under the Inbox. 'mailbox' = those at the top of the mailbox, the Inbox and Sent Items among them, and the folders under each.").default('inbox'),
-            max_depth: z.number().int().min(1).max(10).describe('How many levels to list from where it starts (default 2)').default(2),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({email_account, from, max_depth}, bridge) => json(
-        await bridge.listInboxFolders(email_account, {from, maxDepth: max_depth}),
-    ))));
+    }, handler(async ({email_account, from}, bridge) => json(await bridge.listFolders(email_account, {from})))));
 
     add('move_outlook_emails', 'write', () => server.registerTool('move_outlook_emails', {
         title: 'Move Outlook emails',
@@ -184,7 +161,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             "Move emails (by entryId) into a folder of the account — how processed mail gets filed. ⭐ Moving to 'Deleted Items' is also the right way to get an email out of the way: it stays recoverable there, so prefer it to delete_outlook_emails for anything but a draft. " +
             'IMPORTANT: moving someone\'s mail is a visible bulk action — find the destination with list_outlook_inbox_folders, tell the user exactly what would move where, and get their confirmation BEFORE calling. ' +
             'Only the account\'s own mail is moved: an id that resolves to mail in a DIFFERENT mailbox stays where it is and comes back as that email\'s failure. ' +
-            'Moving usually gives an email a new entryId, and leaves the old one stale: `movedEmails` pairs each id you passed with the newEntryId to use from now on (\'\' if Outlook didn\'t say — list the folder for it). Also returns the resolved folderPath, whether it was created, the count moved, and any per-email failures.',
+            'Moving usually gives an email a new entryId, and leaves the old one stale: `movedEmails` pairs each id you passed with the newEntryId to use from now on (\'\' if Outlook didn\'t say — list the folder for it). Also returns the resolved folderPath, whether it was created, and any per-email failures.',
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
             entry_ids: z.array(z.string()).min(1).max(100).describe('entryIds of the emails to move (max 100 per call)'),

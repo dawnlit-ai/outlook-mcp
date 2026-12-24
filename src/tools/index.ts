@@ -3,7 +3,7 @@
 // email templates beyond what a mailbox itself stores, no rules about what
 // counts as a given kind of email. A host layers those on by registering its
 // own tools beside these.
-import { createOutlookBridge, type OutlookBridge, type OutlookBridgeInstance } from '@dawnlit/outlook-bridge';
+import { createOutlookBridge } from '@dawnlit/outlook-bridge';
 import { toolHandler } from '../results';
 import { registerAttachmentTools } from './attachments';
 import { registerBounceTools } from './bounces';
@@ -19,17 +19,6 @@ import {
     type ToolContext,
     type ToolServer,
 } from './context';
-
-/**
- * `bridge` for one call, stopped by `signal` as well as by any signal of its own.
- * A bridge without settings to change, such as a fake, is used as it is.
- */
-function stoppedBy(signal: AbortSignal, bridge: OutlookBridge): OutlookBridge {
-    const instance = bridge as OutlookBridge & Partial<Pick<OutlookBridgeInstance, 'options' | 'withOptions'>>;
-    if (!instance.withOptions) return bridge;
-    const own = instance.options?.signal;
-    return instance.withOptions({signal: own ? AbortSignal.any([own, signal]) : signal});
-}
 
 /**
  * Register the Outlook tools on `server` — every one by default; see
@@ -52,7 +41,7 @@ export function registerOutlookTools(server: ToolServer, options: OutlookToolsOp
             if (exclude.has(name) || (access === 'write' && context.readOnly)) return;
             registered[name] = register();
         },
-        handler: run => toolHandler((args, call) => run(args, stoppedBy(call.mcpReq.signal, bridge))),
+        handler: run => toolHandler((args, call) => run(args, bridge.withOptions({signal: call.mcpReq.signal}))),
     };
 
     registerInboxTools(context);

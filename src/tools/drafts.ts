@@ -1,12 +1,15 @@
 // What's staged in the Drafts folder: listing it, retracting or sending chosen
 // drafts, and sending everything at once.
 import { z } from 'zod';
-import { OutlookError } from '@dawnlit/outlook-bridge';
+import { type OutlookDraft, OutlookError } from '@dawnlit/outlook-bridge';
 import { json } from '../results';
 import type { ToolContext } from './context';
+import { bodyPreview } from './params';
 
-/** A limit past any Drafts folder's size, for listing all there is. */
-const EVERY_DRAFT = 100_000;
+/** A draft's row. Its text runs on in one line, so that a short preview gets past the greeting drafts share. */
+function draftRow({body, quoted, ...about}: OutlookDraft, previewChars: number) {
+    return {...about, ...bodyPreview(`${body} ${quoted}`.replace(/\s+/g, ' ').trim(), previewChars)};
+}
 
 export function registerDraftTools({server, readOnly, add, handler}: ToolContext): void {
     const actions = readOnly ? (['list'] as const) : (['list', 'delete', 'send'] as const);
@@ -28,14 +31,19 @@ export function registerDraftTools({server, readOnly, add, handler}: ToolContext
             email_account: z.string().describe('Outlook email account address whose drafts to act on'),
             entry_ids: z.array(z.string()).min(1).max(100).describe("'delete'/'send' only: entryIds from a preceding 'list' (max 100 per call)").optional(),
             limit: z.number().int().min(1).max(500).describe("'list' only: maximum drafts, newest first (default 100); `count` reports the true total and `truncated` whether it bit").default(100),
-            preview_chars: z.number().int().min(0).max(2000).describe("'list' only: characters of body preview per draft (default 300) — raise it when drafts share a long greeting").default(300),
+            preview_chars: z.number().int().min(0).max(2000).describe("'list' only: characters of body preview per draft (default 300; `bodyTruncated` says when there is more) — raise it when drafts share a long greeting").default(300),
         }),
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
             : {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
     }, handler(async ({action, email_account, entry_ids, limit, preview_chars}, bridge) => {
         if (action === 'list') {
-            return json(await bridge.listDrafts(email_account, {limit, previewChars: preview_chars}));
+            const drafts = await bridge.listDrafts(email_account, {includeBody: preview_chars > 0});
+            return json({
+                count: drafts.length,
+                truncated: drafts.length > limit,
+                drafts: drafts.slice(0, limit).map(draft => draftRow(draft, preview_chars)),
+            });
         }
         if (!entry_ids || entry_ids.length === 0) {
             throw new OutlookError('INVALID_REQUEST', `action '${action}' needs \`entry_ids\` — list the drafts first and pass the ids you mean.`);
@@ -60,7 +68,7 @@ export function registerDraftTools({server, readOnly, add, handler}: ToolContext
         }),
         annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
     }, handler(async ({email_account}, bridge) => {
-        const {drafts} = await bridge.listDrafts(email_account, {limit: EVERY_DRAFT, previewChars: 0});
+        const drafts = await bridge.listDrafts(email_account, {includeBody: false});
         return json(await bridge.sendDrafts(email_account, drafts.map(draft => draft.entryId)));
     })));
 }

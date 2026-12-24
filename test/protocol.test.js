@@ -42,6 +42,7 @@ async function connect(options) {
 }
 
 const bridge = {
+    withOptions: () => bridge,
     listEmails: async (account, options) => [{
         entryId: 'E1',
         attachmentNames: [],
@@ -91,7 +92,7 @@ test('tools/call applies schema defaults and returns the bridge result', async (
         });
         assert.notEqual(result.isError, true);
         const [row] = JSON.parse(result.content[0].text);
-        assert.deepEqual(row.options, {daysBack: 3, limit: 50, previewChars: 600});
+        assert.deepEqual(row.options, {daysBack: 3, limit: 50, includeBody: true});
     } finally {
         await close();
     }

@@ -1,6 +1,11 @@
 // The README's examples, as a TypeScript project built as ES modules has them. Never
 // run: `npm test` checks that they compile.
-import { createGmailBridge, createOutlookBridge } from '@dawnlit/outlook-bridge';
+import {
+    createGmailBridge,
+    createOutlookBridge,
+    type GmailSignInStore,
+    type GoogleClient
+} from '@dawnlit/outlook-bridge';
 import { registerOutlookTools } from '@dawnlit/outlook-mcp';
 import { McpServer, type RegisteredTool } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
@@ -17,11 +22,12 @@ const tools = registerOutlookTools(server, {
 const listInbox: RegisteredTool | undefined = tools.list_outlook_inbox;
 listInbox?.disable();
 
-registerOutlookTools(server, {
-    bridge: createGmailBridge({
-        accounts: () => ['me@example.com'], accessToken: async () => 'token', open: () => {
-        }
-    }),
-});
+declare const client: GoogleClient;
+declare const store: GmailSignInStore;
+declare const openInBrowser: (url: string) => void;
+
+const gmail = createGmailBridge({appName: 'My app', client: () => client, store, open: openInBrowser});
+await gmail.signIn();
+registerOutlookTools(server, {bridge: gmail});
 
 await server.connect(new StdioServerTransport());
