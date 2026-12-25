@@ -152,9 +152,14 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
         description:
             "List every mail folder an account has, with item counts: the Inbox and the folders under it first, then those beside it, as Sent Items and most Gmail labels are. Use it to find where mail is filed, and before move_outlook_emails to find — and show the user — the destination. " +
             'Each folder comes before the ones under it, and `depth` is 1 at the top of the mailbox.',
-        inputSchema: z.object({email_account: EMAIL_ACCOUNT}),
+        inputSchema: z.object({
+            email_account: EMAIL_ACCOUNT,
+            inbox_only: z.boolean().describe('Only the Inbox and the folders under it (default false): much faster in a mailbox with many folders, so use it when mail filed under the Inbox is all you need').default(false),
+        }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({email_account}, bridge) => json(await bridge.listFolders(email_account)))));
+    }, handler(async ({email_account, inbox_only}, bridge) => json(
+        await bridge.listFolders(email_account, {inboxOnly: inbox_only}),
+    ))));
 
     add('move_outlook_emails', 'write', () => server.registerTool('move_outlook_emails', {
         title: 'Move Outlook emails',

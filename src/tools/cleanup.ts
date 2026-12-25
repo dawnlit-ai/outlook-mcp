@@ -8,7 +8,7 @@ export function registerCleanupTools({server, add, handler}: ToolContext): void 
     add('delete_outlook_emails', 'write', () => server.registerTool('delete_outlook_emails', {
         title: 'Delete Outlook emails',
         description:
-            '⚠️ DESTRUCTIVE. Delete mail by entryId from anywhere in an account, into Deleted Items (recoverable there). ' +
+            '⚠️ DESTRUCTIVE. Delete mail by entryId from anywhere in an account, into Deleted Items (recoverable there). Mail already in Deleted Items stays there. ' +
             "REACH FOR SOMETHING ELSE FIRST: move_outlook_emails to 'Deleted Items' gets mail out of the way recoverably, and outlook_drafts (action 'delete') retracts drafts behind a gate that can touch nothing else. " +
             'An id that resolves to mail in a DIFFERENT mailbox is refused; any other goes, received and sent mail included. ' +
             '⭐ ALWAYS run with `dry_run: true` first: it resolves every id and reports the subject and folder it landed on WITHOUT deleting. An entryId is an unsafe key — a stale or wrong id can resolve to a DIFFERENT email, which is easy to do when replies share a subject. Show the user the dry-run output and get their confirmation before the real call. ' +

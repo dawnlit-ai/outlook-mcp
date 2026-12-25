@@ -9,6 +9,9 @@ import type { ToolContext } from './context';
 const TEMPLATE_MECHANICS =
     'A template serving several kinds of reply holds each variant between [[SECTION]] ... [[/SECTION]] markers around one shared greeting and closing, with {{PLACEHOLDER}} where text is filled in (and {{SIGNATURE}} for a signature). reply_outlook_email resolves all of that itself.';
 
+/** The longest HTML a tool takes or gives back. */
+const MAX_HTML = 200_000;
+
 /** What is to become of an email, from the two arguments that say so. Only a draft has a window to open. */
 function composeAs({send_immediately, open_draft_window}: {
     send_immediately: boolean;
@@ -75,10 +78,10 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
             email_account: z.string().describe('Outlook email account address to reply as'),
             entry_id: z.string().describe('entryId of the email being replied to'),
             store_id: z.string().describe('storeId from the same listing row as entry_id').optional(),
-            html_body: z.string().max(200000).describe('HTML inserted above the quoted original, used verbatim. Omit when using template_subject.').optional(),
+            html_body: z.string().max(MAX_HTML).describe('HTML inserted above the quoted original, used verbatim. Omit when using template_subject.').optional(),
             template_subject: z.string().max(300).describe("Reply with a template email found BY SUBJECT in the mailbox, instead of html_body. Confirm it exists first with outlook_templates (action 'list'). One of html_body / template_subject is required, and never both.").optional(),
             template_section: z.string().max(60).describe('Which [[SECTION]] of the template to keep; the others and every marker are removed. Required when the template has sections — the call fails rather than send a body with markers in it. outlook_templates reports each template\'s sections.').optional(),
-            template_placeholders: z.record(z.string(), z.string().max(50000)).describe('{{PLACEHOLDER}} → HTML to substitute, e.g. {"QUESTIONS": "line one<br>line two"}. Fails if a named placeholder isn\'t in the template.').optional(),
+            template_placeholders: z.record(z.string(), z.string().max(50000)).describe('{{PLACEHOLDER}} → HTML to substitute, e.g. {"QUESTIONS": "line one<br>line two"}. Every one the template has needs a value, and a name it doesn\'t have fails.').optional(),
             signature: z.string().max(200).describe("Name of a signature (from list_outlook_signatures), images included. It fills the body's {{SIGNATURE}} placeholder — required when a template has one — or otherwise goes below your text.").optional(),
             send_immediately: z.boolean().describe('true sends now; false (default) stages a draft').default(false),
             open_draft_window: z.boolean().describe('Drafts only: true (default) opens a compose window; false saves silently to Drafts — use false for batches').default(true),
@@ -110,7 +113,7 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
             cc: z.string().describe('CC addresses, separated by commas or semicolons').default(''),
             bcc: z.string().describe('BCC addresses, separated by commas or semicolons').default(''),
             subject: z.string().max(500).describe('Subject line'),
-            html_body: z.string().max(200000).describe('HTML body'),
+            html_body: z.string().max(MAX_HTML).describe('HTML body'),
             attachment_path: z.string().max(1000).describe('Absolute path of one file to attach').optional(),
             attachment_paths: z.array(z.string().max(1000)).max(50).describe('Absolute paths of several files to attach').optional(),
             signature: z.string().max(200).describe("Name of a signature (from list_outlook_signatures) to sign with, images included: in the body's {{SIGNATURE}} placeholder if it has one, otherwise at the end. An email sent this way is signed only if you name one.").optional(),
@@ -166,8 +169,8 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
                 : "'list' = the folder's templates (read-only). 'save' = add a new template; needs `subject` and `html_body`."),
             email_account: z.string().describe('Outlook email account address (the mailbox holding the templates)'),
             subject: z.string().max(300).describe("'list': only the template with this subject (case-insensitive) — use it whenever you need a body. 'save': the new template's subject, which is its name.").optional(),
-            html_body: z.string().max(200000).describe("'save' only: the template's HTML body.").optional(),
-            include_body: z.boolean().describe("'list' only: true adds each full htmlBody — pair it with `subject`. Default false.").default(false),
+            html_body: z.string().max(MAX_HTML).describe("'save' only: the template's HTML body.").optional(),
+            include_body: z.boolean().describe("'list' only: true adds each htmlBody — pair it with `subject`. `bodyTruncated` says when one was too long to give whole. Default false.").default(false),
         }),
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
@@ -175,7 +178,9 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
     }, handler(async ({action, email_account, subject, html_body, include_body}, bridge) => {
         if (action === 'list') {
             const templates = await bridge.listTemplates(email_account, subject);
-            return json(templates.map(({htmlBody, ...about}) => include_body ? {...about, htmlBody} : about));
+            return json(templates.map(({htmlBody, ...about}) => include_body
+                ? {...about, htmlBody: htmlBody.slice(0, MAX_HTML), bodyTruncated: htmlBody.length > MAX_HTML}
+                : about));
         }
         if (!subject) throw new OutlookError('INVALID_REQUEST', "action 'save' needs a `subject` — it names the template.");
         if (!html_body) throw new OutlookError('INVALID_REQUEST', "action 'save' needs `html_body`.");

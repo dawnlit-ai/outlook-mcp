@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
 
 const {extractAttachmentContent} = require('../dist/attachmentContent.js');
 const {writeTemp, pdfBytes, xlsxBytes} = require('./support');
@@ -7,6 +9,12 @@ const {writeTemp, pdfBytes, xlsxBytes} = require('./support');
 test('a plain-text attachment is read verbatim', async () => {
     const result = await extractAttachmentContent(writeTemp('note.txt', 'line one\nline two'));
     assert.deepEqual(result, {type: 'text', format: 'txt', text: 'line one\nline two'});
+});
+
+test('a text file in UTF-16, as Excel saves Unicode Text, is read as text', async () => {
+    const saved = Buffer.from('\uFEFFPort\t運賃\r\nLax\t900', 'utf16le');
+    assert.equal((await extractAttachmentContent(writeTemp('rates.txt', saved))).text, 'Port\t運賃\r\nLax\t900');
+    assert.equal((await extractAttachmentContent(writeTemp('rates.csv', saved.swap16()))).text, 'Port\t運賃\r\nLax\t900');
 });
 
 test('an HTML attachment is read as text', async () => {
@@ -44,6 +52,26 @@ test("a PDF's text is read, each page closed by its marker", async () => {
     assert.equal(result.type, 'text');
     assert.equal(result.format, 'pdf');
     assert.match(result.text, /First page\s+-- 1 of 2 --\s+Second page\s+-- 2 of 2 --/);
+});
+
+/** What `code` prints, in a process where the PDF library's native module can't load, as on Windows on ARM. */
+function withoutNativeModule(code, ...args) {
+    const block = `const Module = require('node:module'), load = Module._load;
+        Module._load = (name, ...rest) => { if (name.startsWith('@napi-rs/')) throw new Error('no build for this system'); return load(name, ...rest); };`;
+    const tools = JSON.stringify(path.join(__dirname, '../dist/index.js'));
+    return execFileSync(process.execPath, ['-e', `${block}\nconst tools = require(${tools});\n${code}`, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+    });
+}
+
+test('the tools load where the PDF library cannot, and without it until a PDF is read', () => {
+    assert.equal(withoutNativeModule('process.stdout.write(`${tools.OUTLOOK_TOOL_NAMES.length} ${Object.keys(require.cache).some(file => file.includes("pdf-parse"))}`)'), '17 false');
+});
+
+test('a PDF is read on a system the library has no native module for', () => {
+    const file = writeTemp('offer.pdf', pdfBytes(['First page']));
+    assert.match(withoutNativeModule('tools.readPdfText(process.argv[1]).then(text => process.stdout.write(text))', file), /^First page\s+-- 1 of 1 --/);
 });
 
 test('a PDF with no text layer is reported as a scan, not returned as its page markers', async () => {

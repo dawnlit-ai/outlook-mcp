@@ -25,7 +25,7 @@ const UNSUPPORTED_IMAGE_EXTENSIONS = ['.bmp', '.tif', '.tiff', '.heic', '.heif']
 /** An image block holds 10 MB of base64, which is this many bytes on disk. */
 export const MAX_IMAGE_BYTES = Math.floor((10 * 1024 * 1024 * 3) / 4);
 
-/** Plain-text formats, read as UTF-8. */
+/** Plain-text formats, read as UTF-8 unless they say they are UTF-16. */
 const TEXT_EXTENSIONS = ['.txt', '.csv', '.tsv', '.eml', '.json', '.md', '.html', '.htm', '.xml', '.log'];
 
 /** How much of a text file is read; the tools cap what they return well below this. */
@@ -55,16 +55,16 @@ function unreadable(format: string, note: string): ExtractedText {
 }
 
 function readTextFile(filePath: string): string {
-    const size = fs.statSync(filePath).size;
-    if (size <= MAX_TEXT_BYTES) return fs.readFileSync(filePath, 'utf8');
-    const buffer = Buffer.alloc(MAX_TEXT_BYTES);
+    const bytes = Buffer.alloc(Math.min(fs.statSync(filePath).size, MAX_TEXT_BYTES));
     const fd = fs.openSync(filePath, 'r');
     try {
-        fs.readSync(fd, buffer, 0, MAX_TEXT_BYTES, 0);
+        fs.readSync(fd, bytes, 0, bytes.length, 0);
     } finally {
         fs.closeSync(fd);
     }
-    return buffer.toString('utf8');
+    // UTF-16, which Excel's "Unicode Text" is, opens with a mark of its own.
+    const mark = bytes.toString('hex', 0, 2);
+    return new TextDecoder(mark === 'fffe' ? 'utf-16le' : mark === 'feff' ? 'utf-16be' : 'utf-8').decode(bytes);
 }
 
 /** The readable content of the file at `filePath`: its text, or its image. */

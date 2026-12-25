@@ -32,6 +32,43 @@ test('a figure reads as the sheet shows it, not as it is stored', async () => {
     );
 });
 
+/** Each figure as a sheet shows it under its format, from `[format, figure]` pairs. */
+async function shown(...pairs) {
+    const escaped = code => code.replace(/[<>"]/g, character => `&#${character.charCodeAt(0)};`);
+    const formats = pairs.map(([code], i) => `<numFmt numFmtId="${200 + i}" formatCode="${escaped(code)}"/>`);
+    const styles = pairs.map((_, i) => `<xf numFmtId="${200 + i}"/>`);
+    const cells = pairs.map(([, figure], i) => `<c s="${i}"><v>${figure}</v></c>`);
+    const text = await read(
+        {Sheet: `<sheetData><row>${cells.join('')}</row></sheetData>`},
+        {styles: `<numFmts>${formats.join('')}</numFmts><cellXfs>${styles.join('')}</cellXfs>`},
+    );
+    return text.split('\n')[1].split('\t');
+}
+
+test('a number has a digit in each place its format gives it', async () => {
+    const phone = '[<=9999999]###\\-####;\\(###\\)\\ ###\\-####';
+    assert.deepEqual(
+        await shown(['00000', 7114], ['00000\\-0000', 71141234], [phone, 9125551234], [phone, 5551234], ['"PO-"000000', 42], ['000,000', 1234]),
+        ['07114', '07114-1234', '(912) 555-1234', '555-1234', 'PO-000042', '001,234'],
+    );
+    assert.deepEqual(
+        await shown(['0.0#', 5], ['0.0#', 5.25], ['0.##', 5], ['.00', 0.5], ['0.00E+00', 1234]),
+        ['5.0', '5.25', '5', '0.50', '1.23E+03'],
+    );
+});
+
+test('a number is shown by the section whose condition it meets, and keeps its sign', async () => {
+    const short = '[>=1000000]0.0,,"M";[>=1000]0.0,"K";0';
+    assert.deepEqual(await shown([short, 2500000], [short, 2500], [short, 500], [short, -5]), ['2.5M', '2.5K', '500', '-5']);
+    const account = '[>0]0;[<0](0);"none"';
+    const days = '[=1]0" day";0" days"';
+    assert.deepEqual(await shown([account, -5], [account, 0], [days, 1], [days, 3]), ['(5)', 'none', '1 day', '3 days']);
+});
+
+test('a % multiplies by a hundred, but not one in quotes, which is only a word', async () => {
+    assert.deepEqual(await shown(['0.0%', 0.05], ['0.0"%"', 5], ['0\\%', 5]), ['5.0%', '5.0%', '5%']);
+});
+
 test('a cell keeps its own format when a table style has another by the same id', async () => {
     const styles = '<numFmts><numFmt numFmtId="164" formatCode="0.0%"/></numFmts>'
         + '<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/></cellXfs>'

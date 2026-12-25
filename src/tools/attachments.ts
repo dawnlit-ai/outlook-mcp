@@ -1,10 +1,32 @@
 // Attachments: saving one to disk, and reading one — extracted text, or the
 // image itself.
 import { z } from 'zod';
+import { type OutlookBridge, OutlookError, type SavedAttachment } from '@dawnlit/outlook-bridge';
 import { extractAttachmentContent } from '../attachmentContent';
 import { contents, json, text } from '../results';
 import type { ToolContext } from './context';
 import { ENTRY_ID, STORE_ID } from './params';
+
+const OCCURRENCE = z.number().int().min(1).max(50).describe('Which one, when attachmentNames has the same name more than once: 2 for the second (default 1)').default(1);
+
+/** Save the attachment a call names. To the bridge, a name given twice is the two attachments that share it. */
+async function saveNamed(bridge: OutlookBridge, {entry_id, store_id, file_name, occurrence}: {
+    entry_id: string;
+    store_id?: string;
+    file_name: string;
+    occurrence: number;
+}): Promise<SavedAttachment> {
+    const email = {entryId: entry_id, storeId: store_id};
+    if (occurrence > 1) {
+        // Asked for one more than there are, the bridge would give the first again.
+        const count = (await bridge.readEmail(email)).attachmentNames.filter(name => name === file_name).length;
+        if (count < occurrence) {
+            throw new OutlookError('NOT_FOUND', `The email has ${count} attachment(s) named '${file_name}'.`, {kind: 'attachment'});
+        }
+    }
+    const saved = await bridge.saveEmailAttachments(email, Array<string>(occurrence).fill(file_name));
+    return saved[occurrence - 1];
+}
 
 // Both tools leave the mailbox as it is; they only write a copy of the file to a
 // private scratch directory, which is why they count as reading tools.
@@ -16,12 +38,10 @@ export function registerAttachmentTools({server, add, handler}: ToolContext): vo
             entry_id: ENTRY_ID,
             file_name: z.string().max(500).describe("The attachment's file name (e.g. 'invoice.pdf'), from the email's attachmentNames"),
             store_id: STORE_ID,
+            occurrence: OCCURRENCE,
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({entry_id, file_name, store_id}, bridge) => {
-        const [saved] = await bridge.saveEmailAttachments({entryId: entry_id, storeId: store_id}, [file_name]);
-        return text(saved.path);
-    })));
+    }, handler(async (args, bridge) => text((await saveNamed(bridge, args)).path))));
 
     add('read_outlook_attachment', 'read', () => server.registerTool('read_outlook_attachment', {
         title: 'Read an Outlook attachment',
@@ -32,11 +52,12 @@ export function registerAttachmentTools({server, add, handler}: ToolContext): vo
             entry_id: ENTRY_ID,
             file_name: z.string().max(500).describe("The attachment's file name, from the email's attachmentNames"),
             store_id: STORE_ID,
+            occurrence: OCCURRENCE,
             max_chars: z.number().int().min(500).max(200000).describe('Maximum characters of extracted text to return (default 20000)').default(20000),
         }),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({entry_id, file_name, store_id, max_chars}, bridge) => {
-        const [saved] = await bridge.saveEmailAttachments({entryId: entry_id, storeId: store_id}, [file_name]);
+    }, handler(async ({max_chars, ...which}, bridge) => {
+        const saved = await saveNamed(bridge, which);
         const extracted = await extractAttachmentContent(saved.path);
         const about = {file: saved.path, subject: saved.subject, senderEmail: saved.senderEmail};
 

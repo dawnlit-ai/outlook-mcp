@@ -62,12 +62,24 @@ export function builtInFormat(id: number): string {
  */
 export function numberFormat(code: string, date1904: boolean): NumberFormat {
     if (code.length > MAX_CODE_LENGTH) return plain;
-    // A `;` inside quotes or brackets doesn't end a section.
-    const sections = code.match(/(?:"[^"]*"|\\.|\[[^\]]*\]|[^;"\\[])+|(?<=^|;)(?=;|$)/g) ?? [code];
-    const positive = sectionFormat(sections[0], false, date1904);
-    if (sections.length === 1) return positive;
-    const negative = sectionFormat(sections[1], true, date1904);
-    return n => (n < 0 ? negative : positive)(n);
+    // A `;` inside quotes or brackets doesn't end a section. The fourth is for text.
+    const sections = (code.match(/(?:"[^"]*"|\\.|\[[^\]]*\]|[^;"\\[])+|(?<=^|;)(?=;|$)/g) ?? [code]).slice(0, 3);
+    const tests = sections.map(condition);
+    // Without a condition, the first is for zero and up, and the second for what is below.
+    const pick = (n: number): number => {
+        const at = tests.findIndex((test, i) => test ? test(n) : i === 0 ? n >= 0 : i === 1 && n < 0);
+        return at < 0 ? sections.length - 1 : at;
+    };
+    const below = pick(-Number.MIN_VALUE);
+    const hasNegative = below !== pick(Number.MIN_VALUE);
+    const formats = sections.map((section, i) => sectionFormat(section, hasNegative && i === below, date1904));
+    return n => formats[pick(n)](n);
+}
+
+/** Which numbers a section is for, when it says so, as [<=9999999] does. */
+function condition(section: string): ((n: number) => boolean) | undefined {
+    const [, sign, limit] = /^(?:\[[^\]]*\])*?\[([<>=]+)(-?[\d.]+)\]/.exec(section) ?? [];
+    return sign ? n => sign.includes('<=>'[Math.sign(n - Number(limit)) + 1]) : undefined;
 }
 
 /** How one section shows numbers. The negative one shows the sign itself, as a minus or parentheses. */
@@ -93,71 +105,93 @@ function sectionFormat(section: string, isNegative: boolean, date1904: boolean):
     return n => show(unsigned(n));
 }
 
-/** The text a section shows around its number, whose place a NUL marks. */
+/** A section's pieces: words in quotes, brackets, an escape or padding, the start of an exponent, or one character. */
+const PIECE = /"[^"]*"?|\[[^\]]*\]?|[\\_*][^]?|e[+-]|[^]/gi;
+
+/** The text a section shows, less its codes for color, padding and the like. */
 function literals(section: string): string {
-    let shown = '';
-    for (let i = 0; i < section.length; i++) {
-        const ch = section[i];
-        if (ch === '"') {
-            const close = section.indexOf('"', i + 1);
-            shown += section.slice(i + 1, close < 0 ? undefined : close);
-            i = close < 0 ? section.length : close;
-        } else if (ch === '\\') {
-            shown += section[++i] ?? '';
-        } else if (ch === '_' || ch === '*') {
+    return section.replace(PIECE, piece => {
+        switch (piece[0]) {
+            case '"':
+                return piece.replaceAll('"', '');
+            case '\\':
+                return piece.slice(1);
             // Padding as wide as the next character, or a fill: nothing to read.
-            i++;
-        } else if (ch === '[') {
-            const close = section.indexOf(']', i);
-            const inner = section.slice(i + 1, close < 0 ? undefined : close);
+            case '_':
+            case '*':
+                return '';
             // [$€-1809] shows €; [Red], [>=100] and [$-409] show nothing.
-            if (inner.startsWith('$')) shown += inner.slice(1).split('-')[0];
-            i = close < 0 ? section.length : close;
-        } else {
-            shown += ch;
+            case '[':
+                return piece[1] === '$' ? piece.slice(2).split(/[-\]]/)[0] : '';
+            default:
+                return piece;
         }
-    }
-    return shown;
+    });
 }
 
-/** How a section with digit placeholders shows a number, and the text around it. */
+/** How a section with digit placeholders shows a number, and the text around and between them. */
 function digits(section: string): NumberFormat {
-    // The placeholders become one run where the first of them stands; everything
-    // else is text shown as it is, the % signs included.
-    let pattern = '';
-    let marked = '';
-    for (let i = 0; i < section.length; i++) {
-        const ch = section[i];
-        const next = section[i + 1] ?? '';
-        if (ch === '"' || ch === '[') {
-            const close = section.indexOf(ch === '"' ? '"' : ']', i + 1);
-            marked += section.slice(i, close < 0 ? undefined : close + 1);
-            i = close < 0 ? section.length : close;
-        } else if (ch === '\\' || ch === '_' || ch === '*') {
-            marked += ch + next;
-            i++;
-        } else if (/[0#?]/.test(ch) || (/[.,]/.test(ch) && (pattern || /[0#?]/.test(next))) || (pattern && /e/i.test(ch) && /[+-]/.test(next))) {
-            if (!pattern) marked += '\0';
-            pattern += ch;
-            if (/e/i.test(ch)) pattern += section[++i];
+    // The text before each digit's place, and after the last: in the whole part, the decimals and an exponent.
+    const whole = [''];
+    const decimals = [''];
+    const power = [''];
+    let side = whole;
+    /** How many digits are shown even when they are zeros. */
+    let leastWhole = 0;
+    let leastDecimals = 0;
+    let isGrouped = false;
+    let commas = 0;
+    let percents = 0;
+    const isPlace = (piece?: string): boolean => piece === '0' || piece === '#' || piece === '?';
+    const pieces = section.match(PIECE) ?? [];
+    pieces.forEach((piece, i) => {
+        const isStarted = whole.length + decimals.length > 2;
+        if (isPlace(piece)) {
+            side.push('');
+            if (side === whole) {
+                // A comma among the digits groups them, and one after them divides by a thousand.
+                isGrouped ||= commas > 0;
+                commas = 0;
+                if (piece === '0' || leastWhole > 0) leastWhole++;
+            } else if (side === decimals && piece === '0') {
+                leastDecimals = decimals.length - 1;
+            }
+        } else if (piece === ',' && isStarted) {
+            commas++;
+        } else if (piece === '.' && side === whole && (isStarted || isPlace(pieces[i + 1]))) {
+            if (!isStarted) whole.push('');
+            side = decimals;
+        } else if (/^e[+-]$/i.test(piece) && isStarted) {
+            side = power;
         } else {
-            marked += ch;
+            // In quotes, a % is only a word, and the number stays as it is.
+            if (piece === '%') percents++;
+            side[side.length - 1] += literals(piece);
         }
-    }
-    const [before, after = ''] = literals(marked).split('\0');
-    const percents = (before + after).split('%').length - 1;
-    const thousands = /[0#?](,+)(?![0#?])/.exec(pattern)?.[1].length ?? 0;
-    const decimals = Math.min(/\.([0#?]*)/.exec(pattern)?.[1].length ?? 0, 100);
-    const isScientific = /E[+-]/i.test(pattern);
-    const isGrouped = /[0#?],+[0#?]/.test(pattern);
+    });
     return n => {
-        const scaled = Math.abs(n) * 100 ** percents / 1000 ** thousands;
-        const [whole, fraction] = isScientific
-            ? [scaled.toExponential(decimals).toUpperCase()]
-            : fixed(scaled, decimals).split('.');
-        const grouped = isGrouped ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : whole;
-        return `${n < 0 ? '-' : ''}${before}${grouped}${fraction === undefined ? '' : `.${fraction}`}${after}`;
+        const scaled = Math.abs(n) * 100 ** percents / 1000 ** commas;
+        if (scaled >= 1e21) return plain(n);
+        const places = Math.min(decimals.length - 1, 100);
+        const [number, exponent] = side === power ? scaled.toExponential(places).split('e') : [fixed(scaled, places)];
+        const [units, rest = ''] = number.split('.');
+        const fraction = rest.slice(0, leastDecimals) + rest.slice(leastDecimals).replace(/0+$/, '');
+        return (n < 0 ? '-' : '')
+            + inPlaces(whole, units.padStart(leastWhole, '0'), isGrouped)
+            + (fraction && '.') + decimals.map((text, i) => (fraction[i - 1] ?? '') + text).join('')
+            + (exponent ? `E${exponent[0]}${exponent.slice(1).padStart(power.length - 1, '0')}` : '') + power.join('');
     };
+}
+
+/** A whole number's digits in their places among `texts`, from the last one back. What is over goes in the first. */
+function inPlaces(texts: readonly string[], units: string, isGrouped: boolean): string {
+    // Each digit, with the comma that follows it.
+    const left = (isGrouped ? units.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : units).match(/\d,?/g) ?? [];
+    let shown = '';
+    for (let i = texts.length - 1; i > 0; i--) {
+        shown = (i === 1 ? left.join('') : left.pop() ?? '') + texts[i] + shown;
+    }
+    return texts[0] + shown;
 }
 
 /** Rounded in decimal, not binary: 1.005 to two places is 1.01, as the sheet shows it. */

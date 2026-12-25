@@ -258,7 +258,10 @@ test('search_outlook_inbox maps its arguments onto the bridge and returns the fi
 test('search_outlook_inbox says a folder may not be there when nothing in the ones named matched', async () => {
     const server = recordingServer();
     registerOutlookTools(server, {bridge: fakeBridge({searchInbox: (_account, {includeFolders}) => includeFolders?.includes('Clients') ? [email({})] : []})});
-    const noteOf = async folders => answerOf(await call(server, 'search_outlook_inbox', {email_account: 'a@b.com', folders})).note;
+    const noteOf = async folders => answerOf(await call(server, 'search_outlook_inbox', {
+        email_account: 'a@b.com',
+        folders
+    })).note;
     assert.match(await noteOf(['Nowhere']), /list_outlook_inbox_folders/);
     for (const folders of [['Clients'], [], undefined]) assert.equal(await noteOf(folders), undefined);
 });
@@ -293,6 +296,15 @@ test('read_selected_outlook_email splits the new text from the quoted thread', a
     assert.equal(payload.body, 'Yes, confirmed.');
     assert.ok(payload.quotedLength > 0);
     assert.equal(payload.quotedOriginal, '');
+});
+
+test('list_outlook_inbox_folders lists the whole mailbox, or only the Inbox when that will do', async () => {
+    const server = recordingServer();
+    const bridge = fakeBridge({listFolders: []});
+    registerOutlookTools(server, {bridge});
+    await call(server, 'list_outlook_inbox_folders', {email_account: 'a@b.com'});
+    await call(server, 'list_outlook_inbox_folders', {email_account: 'a@b.com', inbox_only: true});
+    assert.deepEqual(bridge.calls.map(({args}) => args), [['a@b.com', {inboxOnly: false}], ['a@b.com', {inboxOnly: true}]]);
 });
 
 test('outlook_bounces lists without changing anything, cleans only when asked, and reports sends', async () => {
@@ -431,9 +443,16 @@ test('reply_outlook_email replies from HTML or from a template, and refuses neit
     registerOutlookTools(server, {bridge});
     const reply = args => call(server, 'reply_outlook_email', {email_account: 'a@b.com', entry_id: 'E1', ...args});
 
-    await reply({template_subject: 'RateReply', template_section: 'QUOTE', template_placeholders: {NOTE: 'x'}, signature: 'Work'});
+    await reply({
+        template_subject: 'RateReply',
+        template_section: 'QUOTE',
+        template_placeholders: {NOTE: 'x'},
+        signature: 'Work'
+    });
     assert.deepEqual(bridge.calls.splice(0)[0].args[2], {
-        template: {subject: 'RateReply', section: 'QUOTE', placeholders: {NOTE: 'x'}}, signatureName: 'Work', as: 'window',
+        template: {subject: 'RateReply', section: 'QUOTE', placeholders: {NOTE: 'x'}},
+        signatureName: 'Work',
+        as: 'window',
     });
     await reply({html_body: '<p>b</p>', template_placeholders: {}});
     assert.equal(bridge.calls.splice(0)[0].args[2].htmlBody, '<p>b</p>');
@@ -451,7 +470,13 @@ test('reply_outlook_email replies from HTML or from a template, and refuses neit
 
 test('outlook_templates lists without bodies unless asked, and saves into the one folder', async () => {
     const server = recordingServer();
-    const template = {entryId: 'T1', subject: 'RateReply', sections: ['QUOTE'], placeholders: ['SIGNATURE'], lastModified: ''};
+    const template = {
+        entryId: 'T1',
+        subject: 'RateReply',
+        sections: ['QUOTE'],
+        placeholders: ['SIGNATURE'],
+        lastModified: ''
+    };
     const bridge = fakeBridge({
         listTemplates: [{...template, htmlBody: '<p>x</p>'}],
         saveTemplate: {folderPath: '\\\\a@b.com\\Templates', folderCreated: true},
@@ -461,12 +486,67 @@ test('outlook_templates lists without bodies unless asked, and saves into the on
 
     assert.deepEqual(answerOf(await templates({action: 'list'})), [template]);
     assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', undefined]);
-    assert.deepEqual(answerOf(await templates({action: 'list', subject: 'RateReply', include_body: true})), [{...template, htmlBody: '<p>x</p>'}]);
+    assert.deepEqual(answerOf(await templates({
+        action: 'list',
+        subject: 'RateReply',
+        include_body: true
+    })), [{...template, htmlBody: '<p>x</p>', bodyTruncated: false}]);
     assert.deepEqual(bridge.calls.at(-1).args, ['a@b.com', 'RateReply']);
 
     const saved = await templates({action: 'save', subject: 'New', html_body: '<p>n</p>'});
-    assert.deepEqual(bridge.calls.at(-1), {name: 'saveTemplate', args: ['a@b.com', {subject: 'New', htmlBody: '<p>n</p>'}]});
+    assert.deepEqual(bridge.calls.at(-1), {
+        name: 'saveTemplate',
+        args: ['a@b.com', {subject: 'New', htmlBody: '<p>n</p>'}]
+    });
     assert.equal(saved.content[0].text, 'Template "New" saved to \\\\a@b.com\\Templates (folder created).');
+});
+
+test('outlook_templates cuts a body longer than it could save, and says so', async () => {
+    const server = recordingServer();
+    registerOutlookTools(server, {
+        bridge: fakeBridge({
+            listTemplates: [{
+                subject: 'Long',
+                htmlBody: 'x'.repeat(200_001)
+            }]
+        })
+    });
+    const [long] = answerOf(await call(server, 'outlook_templates', {
+        action: 'list',
+        email_account: 'a@b.com',
+        include_body: true
+    }));
+    assert.deepEqual([long.htmlBody.length, long.bodyTruncated], [200_000, true]);
+});
+
+test('of two attachments with one name, each can be read', async () => {
+    const files = ['first bill', 'second bill'].map(contents => writeTemp('HBL.txt', contents));
+    const server = recordingServer();
+    // As the bridge does it: a name given twice is each of the two in turn.
+    const bridge = fakeBridge({
+        readEmail: email({attachmentNames: ['HBL.txt', 'other.pdf', 'HBL.txt']}),
+        saveEmailAttachments: (_email, names) => names.map((fileName, i) => ({
+            path: files[i],
+            fileName,
+            subject: 's',
+            senderEmail: 'jo@x.com'
+        })),
+    });
+    registerOutlookTools(server, {bridge});
+    const which = {entry_id: 'E1', file_name: 'HBL.txt'};
+    assert.equal(answerOf(await call(server, 'read_outlook_attachment', which)).text, 'first bill');
+    assert.deepEqual(bridge.calls, [{
+        name: 'saveEmailAttachments',
+        args: [{entryId: 'E1', storeId: undefined}, ['HBL.txt']]
+    }]);
+    assert.equal(answerOf(await call(server, 'read_outlook_attachment', {
+        ...which,
+        occurrence: 2
+    })).text, 'second bill');
+    assert.equal((await call(server, 'save_outlook_attachment', {...which, occurrence: 2})).content[0].text, files[1]);
+    const third = await call(server, 'read_outlook_attachment', {...which, occurrence: 3});
+    assert.equal(third.isError, true, 'not the first one again');
+    assert.match(third.content[0].text, /^\[NOT_FOUND\] The email has 2 attachment/);
 });
 
 test('read_outlook_attachment returns an image as an image block beside its metadata', async () => {

@@ -82,7 +82,8 @@ registerOutlookTools(server, { bridge: gmail });
   bulk action. Each tool also carries the MCP annotations a host uses to decide what to confirm.
 - **Errors.** A failed call has `isError: true`, and its text starts with one of the bridge's
   [error codes](https://github.com/dawnlit-ai/outlook-bridge#errors), such as `[NOT_FOUND]`. `[PERMISSION_DENIED]` means
-  a person has to act: on a Mac, give the app it names Full Disk Access; on Gmail, sign in again.
+  a person has to act: on a Mac, give the app it names Full Disk Access; on Gmail, sign in again. An attachment that can't
+  be read, such as a PDF with a password, says why, without a code.
 - **Cancelling.** A call its client cancels stops, but what it had already done stays done. Look at what is left before
   repeating a batch.
 
