@@ -63,7 +63,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             days_back: z.number().int().min(1).max(3650).describe('How many days back to read (default 60)').default(60),
             limit: z.number().int().min(1).max(500).describe('Maximum emails to return, newest first (default 50)').default(50),
             folder: z.string().max(300).describe(
-                "Read ONE folder instead of the Inbox root. Either (a) a folder under the Inbox — a bare name ('Invoices') or a relative path ('Invoices\\2026'); (b) a folderPath list_outlook_inbox_folders printed, which is the way to a folder beside the Inbox; or (c) a well-known folder — 'Sent Items', 'Drafts', 'Deleted Items', 'Junk Email', 'Outbox' — optionally with a path under it ('Deleted Items\\2026'). " +
+                "Read ONE folder instead of the Inbox root, by its path: (a) from the Inbox down ('Invoices', 'Invoices\\2026'); (b) whole, as list_outlook_inbox_folders prints it, which is the way to a folder beside the Inbox; or (c) a well-known folder — 'Sent Items', 'Drafts', 'Deleted Items', 'Junk Email', 'Outbox' — optionally with a path under it ('Deleted Items\\2026'). A nested folder isn't found by its name alone. " +
                 "⭐ 'Sent Items' is how to answer \"has this already gone out?\". In Sent Items, Outbox and Drafts, `senderName`/`senderEmail` carry the RECIPIENT, since outgoing mail has no meaningful sender of its own. " +
                 "A well-known name wins over a user folder of the same name — reach that one as 'Inbox\\Drafts'. Only the named folder is read, not its subfolders. Each row echoes `folderPath`; an unknown folder fails and lists the folders there are.",
             ).optional(),
@@ -107,7 +107,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             days_back: z.number().int().min(1).max(3650).describe('How many days back to search (default 60). The whole tree is walked, so a wide window on a big mailbox is slow.').default(60),
             subject: z.string().max(300).describe("Subject glob, case-insensitive: `*` matches any run and `?` one character, so '*invoice*' is any subject containing it. Without a `*` the whole subject has to match.").optional(),
             with_attachments: z.boolean().describe('Only mail with at least one attachment. Default false.').default(false),
-            folders: z.array(z.string().max(300)).max(100).describe("Search only these folders under the Inbox, by bare name or the folderPath list_outlook_inbox_folders prints, case-insensitively. Matched exactly: naming a folder doesn't bring its subfolders, and the Inbox itself is searched only when named. Omit to search everything.").optional(),
+            folders: z.array(z.string().max(300)).max(100).describe("Search only these folders under the Inbox, each by its path as list_outlook_inbox's `folder` takes it, case-insensitively: a nested one isn't found by its name alone, and one that isn't there is passed over. Naming a folder doesn't bring its subfolders, and the Inbox itself is searched only when named ('Inbox'). Omit to search everything.").optional(),
             include_body: z.boolean().describe("Also return each match's plain-text body, capped at max_body_chars. Default false: a search is much faster without.").default(false),
             max_body_chars: z.number().int().min(100).max(20000).describe('include_body only: characters of body per match (default 2000); `bodyTruncated` says when it bit.').default(2000),
             limit: z.number().int().min(1).max(500).describe('Maximum matches returned, newest first (default 50).').default(50),
@@ -125,6 +125,10 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
             count: matches.length,
             truncated: matches.length > args.limit,
             matches: matches.slice(0, args.limit).map(match => searchRow(match, args.include_body ? args.max_body_chars : null)),
+            // Otherwise a wrong path reads the same as a folder with no such mail.
+            note: args.folders?.length && found.length === 0
+                ? "Nothing matched, and a folder that isn't there is passed over without an error: check each path against list_outlook_inbox_folders before taking there to be no such mail."
+                : undefined,
         });
     })));
 
@@ -146,14 +150,11 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
     add('list_outlook_inbox_folders', 'read', () => server.registerTool('list_outlook_inbox_folders', {
         title: 'List Outlook folders',
         description:
-            "List an account's mail folders, with item counts: the ones under its Inbox or, with from 'mailbox', every one it has. Use it to find where mail is filed, and before move_outlook_emails to find — and show the user — the destination. " +
-            "A folder missing from the first list may be beside the Inbox, as most Gmail labels are: list again from 'mailbox' before taking it not to exist.",
-        inputSchema: z.object({
-            email_account: EMAIL_ACCOUNT,
-            from: z.enum(['inbox', 'mailbox']).describe("Where to start: 'inbox' (default) = the folders under the Inbox. 'mailbox' = those at the top of the mailbox, the Inbox and Sent Items among them, and the folders under each.").default('inbox'),
-        }),
+            "List every mail folder an account has, with item counts: the Inbox and the folders under it first, then those beside it, as Sent Items and most Gmail labels are. Use it to find where mail is filed, and before move_outlook_emails to find — and show the user — the destination. " +
+            'Each folder comes before the ones under it, and `depth` is 1 at the top of the mailbox.',
+        inputSchema: z.object({email_account: EMAIL_ACCOUNT}),
         annotations: {readOnlyHint: true, idempotentHint: true, openWorldHint: false},
-    }, handler(async ({email_account, from}, bridge) => json(await bridge.listFolders(email_account, {from})))));
+    }, handler(async ({email_account}, bridge) => json(await bridge.listFolders(email_account)))));
 
     add('move_outlook_emails', 'write', () => server.registerTool('move_outlook_emails', {
         title: 'Move Outlook emails',
@@ -165,7 +166,7 @@ export function registerInboxTools({server, add, handler}: ToolContext): void {
         inputSchema: z.object({
             email_account: EMAIL_ACCOUNT,
             entry_ids: z.array(z.string()).min(1).max(100).describe('entryIds of the emails to move (max 100 per call)'),
-            folder_name: z.string().max(300).describe("Destination: a folder under the Inbox by name ('Invoices') or path ('Invoices\\2026'); a full folderPath, as list_outlook_inbox_folders prints it, which also reaches a folder beside the Inbox ('\\\\me@example.com\\Processed'); or a well-known folder — 'Deleted Items', 'Junk Email', 'Drafts', 'Sent Items' — optionally with a path under it. A well-known name wins over a user folder of the same name; write 'Inbox\\Drafts' for that one."),
+            folder_name: z.string().max(300).describe("Destination, by its path: from the Inbox down ('Invoices', 'Invoices\\2026'); whole, as list_outlook_inbox_folders prints it, which also reaches a folder beside the Inbox ('\\\\me@example.com\\Processed'); or a well-known folder — 'Deleted Items', 'Junk Email', 'Drafts', 'Sent Items' — optionally with a path under it. A well-known name wins over a user folder of the same name; write 'Inbox\\Drafts' for that one."),
             create_if_missing: z.boolean().describe("Create the destination when absent — the whole missing chain, so a nested path is one call (default false). Ask the user first: a mistyped path becomes a real folder instead of an error.").default(false),
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},

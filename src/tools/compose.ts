@@ -1,7 +1,7 @@
 // Composing mail: replying (including from mailbox-stored templates), fresh
 // sends, signature discovery, and the template emails themselves.
 import { z } from 'zod';
-import { type ComposeAs, OutlookError } from '@dawnlit/outlook-bridge';
+import { type ComposeAs, type ComposeParams, OutlookError } from '@dawnlit/outlook-bridge';
 import { json, text } from '../results';
 import type { ToolContext } from './context';
 
@@ -16,6 +16,22 @@ function composeAs({send_immediately, open_draft_window}: {
 }): ComposeAs {
     if (send_immediately) return 'send';
     return open_draft_window ? 'window' : 'draft';
+}
+
+/** What a reply is written from: HTML, or a template and what goes with one. */
+function replyText({html_body, template_subject, template_section, template_placeholders = {}}: {
+    html_body?: string;
+    template_subject?: string;
+    template_section?: string;
+    template_placeholders?: Record<string, string>;
+}): Pick<ComposeParams, 'htmlBody' | 'template'> {
+    if (template_subject && !html_body) {
+        return {template: {subject: template_subject, section: template_section, placeholders: template_placeholders}};
+    }
+    if (html_body && !template_subject && !template_section && Object.keys(template_placeholders).length === 0) {
+        return {htmlBody: html_body};
+    }
+    throw new OutlookError('INVALID_REQUEST', 'Provide html_body, or template_subject with the section and placeholders it needs: one or the other.');
 }
 
 /** What happened to a reply, as `status` has always reported it. */
@@ -60,8 +76,7 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
             entry_id: z.string().describe('entryId of the email being replied to'),
             store_id: z.string().describe('storeId from the same listing row as entry_id').optional(),
             html_body: z.string().max(200000).describe('HTML inserted above the quoted original, used verbatim. Omit when using template_subject.').optional(),
-            template_subject: z.string().max(300).describe("Reply with a template email found BY SUBJECT in the mailbox, instead of html_body. Confirm it exists first with outlook_templates (action 'list'). One of html_body / template_subject is required.").optional(),
-            template_folder: z.string().max(300).describe("Folder holding the template (default 'Templates')").default('Templates'),
+            template_subject: z.string().max(300).describe("Reply with a template email found BY SUBJECT in the mailbox, instead of html_body. Confirm it exists first with outlook_templates (action 'list'). One of html_body / template_subject is required, and never both.").optional(),
             template_section: z.string().max(60).describe('Which [[SECTION]] of the template to keep; the others and every marker are removed. Required when the template has sections — the call fails rather than send a body with markers in it. outlook_templates reports each template\'s sections.').optional(),
             template_placeholders: z.record(z.string(), z.string().max(50000)).describe('{{PLACEHOLDER}} → HTML to substitute, e.g. {"QUESTIONS": "line one<br>line two"}. Fails if a named placeholder isn\'t in the template.').optional(),
             signature: z.string().max(200).describe("Name of a signature (from list_outlook_signatures), images included. It fills the body's {{SIGNATURE}} placeholder — required when a template has one — or otherwise goes below your text.").optional(),
@@ -70,19 +85,12 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
         }),
         annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true},
     }, handler(async (args, bridge) => {
-        if (!args.html_body && !args.template_subject) {
-            throw new OutlookError('INVALID_REQUEST', 'Provide either html_body or template_subject.');
-        }
         const as = composeAs(args);
         const result = await bridge.replyToEmail(args.email_account, {
             entryId: args.entry_id,
             storeId: args.store_id
         }, {
-            htmlBody: args.html_body,
-            templateSubject: args.template_subject,
-            templateFolder: args.template_folder,
-            templateSection: args.template_section,
-            templatePlaceholders: args.template_placeholders,
+            ...replyText(args),
             signatureName: args.signature,
             as,
         });
@@ -146,45 +154,32 @@ export function registerComposeTools({server, readOnly, add, handler}: ToolConte
     add('outlook_templates', 'read', () => server.registerTool('outlook_templates', {
         title: 'Outlook template emails',
         description:
-            "Template emails kept in a mailbox folder (default 'Templates'): ordinary saved emails whose HTML bodies are reused as reply bodies. " +
+            "Template emails kept in the mailbox folder named 'Templates': ordinary saved emails whose HTML bodies are reused as reply bodies. " +
             TEMPLATE_MECHANICS + ' ' +
-            "'list' returns each template's subject, `sections` and `placeholders`. Template bodies are often Word-generated and run to tens of thousands of characters each, so the default include_body:false — subjects, sections, placeholders and a short preview — is what to use to confirm a template is intact. " +
+            "'list' returns each template's subject, `sections` and `placeholders`, newest first. Template bodies are often Word-generated and run to tens of thousands of characters each, so the default include_body:false is what to use to confirm a template is intact. " +
             "Reply through reply_outlook_email's template_subject, which resolves the body itself; fetching a body (`subject` + include_body:true) is for inspecting a template that looks broken. " +
-            "If the folder doesn't exist, 'list' returns folderFound:false with the mailbox's folder names — ask the user what to do rather than inventing wording. Images embedded in a template are removed from a returned htmlBody." +
+            "If there is no such folder, 'list' fails as [NOT_FOUND], naming the folders there are — ask the user what to do rather than inventing wording. Images embedded in a template are removed from a returned htmlBody." +
             (readOnly ? '' : " 'save' adds a NEW template, creating the folder at the mailbox root if needed — only after the user has agreed; it never overwrites an existing one. In Outlook a template is edited like any other saved email; Gmail can't edit saved mail, so there, save the new wording and then delete the old template."),
         inputSchema: z.object({
             action: z.enum(templateActions).describe(readOnly
                 ? "'list' = the folder's templates."
                 : "'list' = the folder's templates (read-only). 'save' = add a new template; needs `subject` and `html_body`."),
             email_account: z.string().describe('Outlook email account address (the mailbox holding the templates)'),
-            folder_name: z.string().max(300).describe("Folder holding the templates, searched case-insensitively up to 3 levels deep (default 'Templates')").default('Templates'),
             subject: z.string().max(300).describe("'list': only the template with this subject (case-insensitive) — use it whenever you need a body. 'save': the new template's subject, which is its name.").optional(),
             html_body: z.string().max(200000).describe("'save' only: the template's HTML body.").optional(),
-            limit: z.number().int().min(1).max(200).describe("'list' only: maximum templates, most recently modified first (default 20)").default(20),
-            include_body: z.boolean().describe("'list' only: false (default) returns subjects, sections, placeholders and a preview; true adds each full htmlBody — pair it with `subject`.").default(false),
+            include_body: z.boolean().describe("'list' only: true adds each full htmlBody — pair it with `subject`. Default false.").default(false),
         }),
         annotations: readOnly
             ? {readOnlyHint: true, idempotentHint: true, openWorldHint: false}
             : {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
-    }, handler(async ({action, email_account, folder_name, subject, html_body, limit, include_body}, bridge) => {
+    }, handler(async ({action, email_account, subject, html_body, include_body}, bridge) => {
         if (action === 'list') {
-            return json(await bridge.readTemplateEmails(email_account, {
-                folder: folder_name,
-                subject,
-                limit,
-                includeBody: include_body
-            }));
+            const templates = await bridge.listTemplates(email_account, subject);
+            return json(templates.map(({htmlBody, ...about}) => include_body ? {...about, htmlBody} : about));
         }
         if (!subject) throw new OutlookError('INVALID_REQUEST', "action 'save' needs a `subject` — it names the template.");
         if (!html_body) throw new OutlookError('INVALID_REQUEST', "action 'save' needs `html_body`.");
-        const result = await bridge.saveTemplateEmail(email_account, {
-            subject,
-            htmlBody: html_body,
-            folder: folder_name
-        });
-        return text(
-            `Template "${subject}" saved to ${result.folderPath || folder_name}`
-            + (result.folderCreated ? ' (folder created).' : '.'),
-        );
+        const {folderPath, folderCreated} = await bridge.saveTemplate(email_account, {subject, htmlBody: html_body});
+        return text(`Template "${subject}" saved to ${folderPath}${folderCreated ? ' (folder created).' : '.'}`);
     })));
 }
